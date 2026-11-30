@@ -359,7 +359,7 @@ reload.
 		YYYY-MM-DD      Wada day view (2.2)
 	calendar.status         Wada subtitle (2.3)
 	calendars/
-		<user>/
+		local/          # the local user for the first build
 			<collection>/
 				<uid>.ics       raw object, writable
 				<uid>.etag      read: current ETag
@@ -972,11 +972,14 @@ Caldev: module
 		root:	string;
 		lastseq:	big;
 		base:	big;		# snapshot base; older tokens are refused
+		today:	string;		# calendar view date, -T in tests
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
+	setday:	fn(s: ref Store, day: string): string;
+	collections:	fn(s: ref Store): array of string;
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;
 	lookup:	fn(s: ref Store, coll, uid: string): (ref Entry, string);

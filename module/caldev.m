@@ -22,11 +22,14 @@ Caldev: module
 		root:	string;
 		lastseq:	big;
 		base:	big;
+		today:	string;
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
+	setday:	fn(s: ref Store, day: string): string;
+	collections:	fn(s: ref Store): array of string;
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;
 	lookup:	fn(s: ref Store, coll, uid: string): (ref Entry, string);

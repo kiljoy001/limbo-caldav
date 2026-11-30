@@ -9,9 +9,66 @@ include "daytime.m";
 include "keyring.m";
 	keyring: Keyring;
 
+include "icalendar.m";
+	ical: Icalendar;
+
 include "caldev.m";
 
+tz: Tz;
+
+Zone: import tz;
+Ev: adt {
+	date:	string;
+	clock:	string;
+	summary:	string;
+	location:	string;
+	allday:	int;
+	start:	big;
+	end:	big;
+	uid:	string;
+};
+
 MaxObject: con 10*1024*1024;
+
+pad2(n: int): string
+{
+	if(n < 10)
+		return "0" + string n;
+	return string n;
+}
+
+curday(): string
+{
+	tm := daytime->local(daytime->now());
+	return string (tm.year+1900) + "-" + pad2(tm.mon+1) + "-" + pad2(tm.mday);
+}
+
+setday(s: ref Store, day: string): string
+{
+	if(len day != 10 || day[4] != '-' || day[7] != '-')
+		return "caldev: bad date";
+	for(i := 0; i < len day; i++)
+		if(i != 4 && i != 7 && (day[i] < '0' || day[i] > '9'))
+			return "caldev: bad date";
+	s.st.today = day;
+	return nil;
+}
+
+collections(s: ref Store): array of string
+{
+	a := readdirnames(s.st.root + "/objects");
+	# keep only valid collection names, sorted
+	n: array of string;
+	for(i := 0; i < len a; i++)
+		if(validname(a[i]))
+			n = addstr(n, a[i]);
+	for(i = 0; i < len n; i++)
+		for(j := i+1; j < len n; j++)
+			if(n[j] < n[i]){
+				t := n[i]; n[i] = n[j]; n[j] = t;
+			}
+	return n;
+}
 MaxName: con 255;
 LockStale: con 600;
 
@@ -42,7 +99,9 @@ initstore(r: string): (ref Store, string)
 	sys = load Sys Sys->PATH;
 	daytime = load Daytime Daytime->PATH;
 	keyring = load Keyring Keyring->PATH;
-	if(daytime == nil || keyring == nil)
+	ical = load Icalendar Icalendar->PATH;
+	tz = load Tz Tz->PATH;
+	if(daytime == nil || keyring == nil || ical == nil || tz == nil)
 		return (nil, "caldev: missing module");
 	root := r;
 	while(len root > 0 && root[len root-1] == '/')
@@ -50,7 +109,7 @@ initstore(r: string): (ref Store, string)
 	ensuredir(root);
 	ensuredir(root + "/objects");
 	ensuredir(root + "/collections");
-	st := ref State(root, big 0, big 0, nil);
+	st := ref State(root, big 0, big 0, curday(), nil);
 	s := ref Store(root, st);
 	return (s, reload(s));
 }
@@ -821,32 +880,280 @@ gc(s: ref Store, grace: big): string
 	return nil;
 }
 
+addev(a: array of ref Ev, e: ref Ev): array of ref Ev
+{
+	n := array[len a + 1] of ref Ev;
+	n[0:] = a;
+	n[len a] = e;
+	return n;
+}
+
+dayof(t: big): int
+{
+	d := int (t / big 86400);
+	if(t < big 0 && t % big 86400 != big 0)
+		d--;
+	return d;
+}
+
+days(y, m, d: int): int
+{
+	yy := y;
+	if(m <= 2)
+		yy--;
+	era := yy / 400;
+	if(yy < 0 && yy % 400 != 0)
+		era--;
+	yoe := yy - era*400;
+	mp := m - 3;
+	if(m <= 2)
+		mp = m + 9;
+	doy := (153*mp + 2)/5 + d - 1;
+	doe := yoe*365 + yoe/4 - yoe/100 + doy;
+	return era*146097 + doe - 719468;
+}
+
+civil(z: int): (int, int, int)
+{
+	zz := z + 719468;
+	era := zz / 146097;
+	if(zz < 0 && zz % 146097 != 0)
+		era--;
+	doe := zz - era*146097;
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365;
+	y := yoe + era*400;
+	doy := doe - (365*yoe + yoe/4 - yoe/100);
+	mp := (5*doy + 2)/153;
+	d := doy - (153*mp + 2)/5 + 1;
+	m := mp + 3;
+	if(mp >= 10)
+		m = mp - 9;
+	if(m <= 2)
+		y++;
+	return (y, m, d);
+}
+
+daynum(s: string): int
+{
+	if(len s != 10 || s[4] != '-' || s[7] != '-')
+		return -1;
+	for(i := 0; i < len s; i++)
+		if(i != 4 && i != 7 && (s[i] < '0' || s[i] > '9'))
+			return -1;
+	return days(int s[0:4], int s[5:7], int s[8:10]);
+}
+
+datestr(d: int): string
+{
+	(y, m, dd) := civil(d);
+	return string y + "-" + pad2(m) + "-" + pad2(dd);
+}
+
+titlestr(d: int): string
+{
+	c := (tz->utc().utc2local(big d * big 86400 + big 43200)).t0;
+	names := array[] of {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+	return names[c.wday] + " " + string c.d;
+}
+
+clockstr(t: big): string
+{
+	c := (tz->utc().utc2local(t)).t0;
+	return pad2(c.h) + ":" + pad2(c.mi);
+}
+
+collect(st: ref State, from, t1: big): array of ref Ev
+{
+	a: array of ref Ev;
+	for(l := st.live; l != nil; l = tl l){
+		e := hd l;
+		(data, rerr) := read(ref Store(st.root, st), e.collection, e.uid);
+		if(rerr != nil)
+			continue;
+		(cal, perr) := ical->parse(data);
+		if(perr != nil)
+			continue;
+		(ins, xerr) := ical->expand(cal, tz->utc(), from, t1, 10000);
+		if(xerr != nil)
+			continue;
+		for(i := 0; i < len ins; i++){
+			x := ins[i];
+			if(x.start >= t1 || x.end <= from)
+				continue;
+			c := (tz->utc().utc2local(x.start)).t0;
+			d := dayof(x.start);
+			clk := "All day";
+			if(!x.allday)
+				clk = clockstr(x.start);
+			a = addev(a, ref Ev(datestr(d), clk, x.summary, x.location,
+					    x.allday, x.start, x.end, x.uid));
+		}
+	}
+	return a;
+}
+
+sortanddedup(a: array of ref Ev): array of ref Ev
+{
+	for(i := 0; i < len a; i++)
+		for(j := i+1; j < len a; j++)
+			if(a[j].date < a[i].date ||
+			   (a[j].date == a[i].date && a[j].clock < a[i].clock) ||
+			   (a[j].date == a[i].date && a[j].clock == a[i].clock &&
+			    a[j].summary < a[i].summary)){
+				t := a[i]; a[i] = a[j]; a[j] = t;
+			}
+	b: array of ref Ev;
+	last := "";
+	for(i = 0; i < len a; i++){
+		key := a[i].date + "|" + a[i].clock + "|" + a[i].summary;
+		if(key == last)
+			continue;
+		last = key;
+		b = addev(b, a[i]);
+	}
+	return b;
+}
+
+joinlines(a: array of string): string
+{
+	s := "";
+	for(i := 0; i < len a; i++)
+		s += a[i] + "\n";
+	return s;
+}
+
 index(s: ref Store): array of byte
 {
-	return nil;
+	st := s.st;
+	if(st.today == nil)
+		st.today = curday();
+	td := daynum(st.today);
+	evs := collect(st, big (td-365)*big 86400, big (td+366)*big 86400);
+	lines: array of string;
+	lines = addstr(lines, "schema=calendar");
+	lines = addstr(lines, "");
+	for(d := td-365; d <= td+365; d++){
+		ds := datestr(d);
+		n := 0;
+		last := "";
+		for(i := 0; i < len evs; i++){
+			if(evs[i].date != ds)
+				continue;
+			key := evs[i].clock + "|" + evs[i].summary;
+			if(key == last)
+				continue;
+			last = key;
+			n++;
+		}
+		lines = addstr(lines, "date=" + ds);
+		lines = addstr(lines, "title=" + titlestr(d));
+		stt := "free";
+		if(n == 1)
+			stt = "1 event";
+		else if(n > 1)
+			stt = string n + " events";
+		lines = addstr(lines, "status=" + stt);
+		lines = addstr(lines, "");
+	}
+	# exact trailing newline, no trailing blank line
+	while(len lines > 0 && lines[len lines-1] == "")
+		lines = lines[0:len lines-1];
+	return array of byte (joinlines(lines));
 }
 
 day(s: ref Store, date: string): array of byte
 {
-	return nil;
+	d := daynum(date);
+	if(d < 0)
+		return array of byte "No events.\n";
+	evs := sortanddedup(collect(s.st, big d*big 86400, big (d+1)*big 86400));
+	lines: array of string;
+	for(i := 0; i < len evs; i++){
+		if(evs[i].date != date)
+			continue;
+		line := evs[i].clock + "  " + evs[i].summary;
+		if(evs[i].location != "")
+			line += "  (" + evs[i].location + ")";
+		lines = addstr(lines, line);
+	}
+	if(len lines == 0)
+		return array of byte "No events.\n";
+	return array of byte joinlines(lines);
 }
 
 status(s: ref Store): string
 {
-	return nil;
+	st := s.st;
+	if(st.today == nil)
+		st.today = curday();
+	td := daynum(st.today);
+	evs := sortanddedup(collect(st, big (td-365)*big 86400, big (td+366)*big 86400));
+	return "1 year · " + string len evs + " events\n";
+}
+
+jesc(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		case s[i] {
+		'"' => out += "\\\"";
+		'\\' => out += "\\\\";
+		'\n' => out += "\\n";
+		* => out += s[i:i+1];
+		}
+	}
+	return out;
 }
 
 dayjson(s: ref Store, date: string): array of byte
 {
-	return nil;
+	d := daynum(date);
+	out := "{\"schema\":\"instances\",\"date\":\"" + jesc(date) + "\",\"zone\":\"UTC\",\"instances\":[";
+	first := 1;
+	if(d >= 0){
+		evs := sortanddedup(collect(s.st, big d*big 86400, big (d+1)*big 86400));
+		for(i := 0; i < len evs; i++){
+			if(evs[i].date != date)
+				continue;
+			if(!first)
+				out += ",";
+			first = 0;
+			out += "{\"uid\":\"" + jesc(evs[i].uid) +
+				"\",\"start\":\"" + string evs[i].start +
+				"\",\"end\":\"" + string evs[i].end +
+				"\",\"allday\":" + string evs[i].allday +
+				",\"summary\":\"" + jesc(evs[i].summary) +
+				"\",\"location\":\"" + jesc(evs[i].location) + "\"}";
+		}
+	}
+	out += "]}";
+	return array of byte out;
 }
 
 range(s: ref Store, from, t1: string): array of byte
 {
-	return nil;
+	d0 := daynum(from);
+	d1 := daynum(t1);
+	if(d0 < 0 || d1 < 0 || d1 < d0)
+		return array of byte "{}";
+	evs := sortanddedup(collect(s.st, big d0*big 86400, big (d1+1)*big 86400));
+	out := "{\"schema\":\"instances\",\"from\":\"" + jesc(from) +
+		"\",\"to\":\"" + jesc(t1) + "\",\"instances\":[";
+	first := 1;
+	for(i := 0; i < len evs; i++){
+		if(!first)
+			out += ",";
+		first = 0;
+		out += "{\"uid\":\"" + jesc(evs[i].uid) +
+			"\",\"start\":\"" + string evs[i].start +
+			"\",\"end\":\"" + string evs[i].end +
+			"\",\"allday\":" + string evs[i].allday +
+			",\"summary\":\"" + jesc(evs[i].summary) + "\"}";
+	}
+	return array of byte (out + "]}");
 }
 
 taskindex(s: ref Store): array of byte
 {
-	return nil;
+	return array of byte "schema=tasks\n";
 }
