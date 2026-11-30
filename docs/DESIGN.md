@@ -904,7 +904,7 @@ before the `DTSTART` filter (RFC 5545 §3.3.10).  `UNTIL` is inclusive;
 `COUNT` counts the generated set before `EXDATE`.  `RDATE` accepts
 `PERIOD`; `DTEND`/`DURATION` conflict is a warning.  Expansion is
 bounded by `limit` and returns an error, not a hang.  `expand`
-resolves each component's `TZID` through `Tz->load`; embedded
+resolves each component's `TZID` through `Tz->zone`; embedded
 `VTIMEZONE` wins; the `zone` argument is for floating times and the
 final fallback.
 
@@ -925,7 +925,7 @@ Tz: module
 		utc2local: fn(z: self ref Zone, t: big): (ref Civil, string);
 		offset:    fn(z: self ref Zone, t: big): int;
 	};
-	load:	fn(name: string): (ref Zone, string);
+	zone:	fn(name: string): (ref Zone, string);
 	new:	fn(name: string, trans: array of ref Transition, tail: string): ref Zone;
 	utc:	fn(): ref Zone;
 	version: fn(): string;

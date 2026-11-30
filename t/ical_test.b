@@ -1,0 +1,384 @@
+implement IcalTest;
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "testing.m";
+	testing: Testing;
+	T: import testing;
+
+include "icalendar.m";
+	ical: Icalendar;
+	Cal, Comp, Prop, Instance: import ical;
+
+tz: Tz;
+
+IcalTest: module {
+	init: fn(ctxt: ref Draw->Context, args: list of string);
+};
+
+stderr: ref Sys->FD;
+
+kid(c: ref Comp, name: string): ref Comp
+{
+	for(k := c.kids; k != nil; k = tl k)
+		if((hd k).name == name)
+			return hd k;
+	return nil;
+}
+
+count(inst: array of ref Instance): int
+{
+	return len inst;
+}
+
+init(nil: ref Draw->Context, nil: list of string)
+{
+	sys = load Sys Sys->PATH;
+	stderr = sys->fildes(2);
+	testing = load Testing Testing->PATH;
+	if(testing == nil){
+		sys->fprint(stderr, "ical_test: cannot load %s: %r\n", Testing->PATH);
+		raise "fail:load";
+	}
+	testing->init();
+	ical = load Icalendar Icalendar->PATH;
+	if(ical == nil){
+		sys->fprint(stderr, "ical_test: cannot load %s: %r\n", Icalendar->PATH);
+		raise "fail:load";
+	}
+	tz = load Tz Tz->PATH;
+	if(tz == nil){
+		sys->fprint(stderr, "ical_test: cannot load %s: %r\n", Tz->PATH);
+		raise "fail:load";
+	}
+	tz->setpath("/lib/tzdata");
+
+	t := testing->newT("icalendar");
+
+	ics := "BEGIN:VCALENDAR\r\n"+
+		"VERSION:2.0\r\n"+
+		"PRODID:-//limbo-caldav//test//EN\r\n"+
+		"BEGIN:VEVENT\r\n"+
+		"UID:u1\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\n"+
+		"DTEND:20260101T100000Z\r\n"+
+		"SUMMARY:Hello\\, world\r\n"+
+		"X-FOO;BAR=\"a:b\":v\r\n"+
+		"END:VEVENT\r\n"+
+		"END:VCALENDAR\r\n";
+
+	cal: ref Cal;
+	inst: array of ref Instance;
+	err: string;
+	(cal, err) = ical->parse(array of byte ics);
+	t.assert(err == nil, "parse: "+err);
+	if(cal == nil){
+		finish(t);
+		return;
+	}
+	ve := kid(cal.root, "VEVENT");
+	t.assert(ve != nil, "VEVENT present");
+	if(ve != nil){
+		p := ve.get("SUMMARY");
+		t.assert(p != nil, "SUMMARY present");
+		if(p != nil)
+			t.assertseq(p.text(), "Hello, world", "SUMMARY text");
+		t.assert(ve.get("X-FOO") != nil, "unknown property kept");
+	}
+	out := string ical->serialize(cal);
+	t.assert(strstr(out, "SUMMARY:Hello\\, world") >= 0, "serialized summary");
+	t.assert(strstr(out, "X-FOO;BAR=\"a:b\":v") >= 0, "serialized unknown property");
+
+	# Daily, COUNT=3.
+	daily := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:d1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Daily\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte daily);
+	t.assert(err == nil, "parse daily: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand daily: "+err);
+		t.asserteq(len inst, 3, "daily count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1767258000, "daily first");
+			t.asserteq(int (inst[2].start-inst[0].start), 2*86400, "daily step");
+		}
+	}
+
+	# Weekly MO,WE,FR, COUNT=6 from Monday 2026-01-05.
+	weekly := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:w1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\n"+
+		"RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=6\r\nSUMMARY:Weekly\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte weekly);
+	t.assert(err == nil, "parse weekly: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand weekly: "+err);
+		t.asserteq(len inst, 6, "weekly count");
+	}
+
+	# Monthly, last Friday, COUNT=3.
+	monthly := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:m1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260130T090000Z\r\nDTEND:20260130T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=3\r\nSUMMARY:Monthly\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte monthly);
+	t.assert(err == nil, "parse monthly: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand monthly: "+err);
+		t.asserteq(len inst, 3, "monthly count");
+	}
+
+	# EXDATE removes the second daily occurrence.
+	ex := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:e1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\n"+
+		"EXDATE:20260102T090000Z\r\nSUMMARY:Ex\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte ex);
+	t.assert(err == nil, "parse exdate: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand exdate: "+err);
+		t.asserteq(len inst, 2, "exdate count");
+	}
+
+	# UNTIL is inclusive.
+	until := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:u2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;UNTIL=20260103T090000Z\r\nSUMMARY:Until\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte until);
+	t.assert(err == nil, "parse until: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand until: "+err);
+		t.asserteq(len inst, 3, "until inclusive");
+	}
+
+	# BYSETPOS: first weekday of the month.
+	setpos := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:s1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1;COUNT=3\r\n"+
+		"SUMMARY:Setpos\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte setpos);
+	t.assert(err == nil, "parse setpos: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand setpos: "+err);
+		t.asserteq(len inst, 3, "setpos count");
+	}
+
+	# All-day event: DTEND is exclusive.
+	allday := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:a1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260103\r\n"+
+		"SUMMARY:Trip\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte allday);
+	t.assert(err == nil, "parse allday: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand allday: "+err);
+		t.asserteq(len inst, 1, "allday count");
+		if(len inst == 1){
+			t.asserteq(inst[0].allday, 1, "allday flag");
+			t.asserteq(int (inst[0].end-inst[0].start), 2*86400, "allday duration");
+		}
+	}
+
+	# TZID recurrence crosses the spring-forward transition.
+	tzid := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:t1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=America/New_York:20260307T090000\r\n"+
+		"DTEND;TZID=America/New_York:20260307T100000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:DST\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte tzid);
+	t.assert(err == nil, "parse tzid: "+err);
+	if(cal != nil){
+		(z, zerr) := tz->zone("America/New_York");
+		t.assert(zerr == nil, "zone: "+zerr);
+		(inst, err) = ical->expand(cal, z, big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand tzid: "+err);
+		t.asserteq(len inst, 3, "tzid count");
+		if(len inst == 3)
+			t.asserteq(int (inst[1].start-inst[0].start), 23*3600, "spring-forward step");
+	}
+
+	# Long line folds and parses back.
+	long := "A very long summary that is deliberately longer than seventy-five octets so that it must be folded by the serializer";
+	foldics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:f1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"SUMMARY:"+long+"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte foldics);
+	t.assert(err == nil, "parse fold: "+err);
+	if(cal != nil){
+		o := string ical->serialize(cal);
+		(cal2, err2) := ical->parse(array of byte o);
+		t.assert(err2 == nil, "reparse fold: "+err2);
+		if(cal2 != nil){
+			ve2 := kid(cal2.root, "VEVENT");
+			if(ve2 != nil){
+				sp2 := ve2.get("SUMMARY");
+				if(sp2 != nil)
+					t.assertseq(sp2.text(), long, "folded summary roundtrip");
+			}
+		}
+	}
+
+	# Exact instants for the rules above.
+	(cal, err) = ical->parse(array of byte daily);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "daily exact: "+err);
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1767258000, "daily exact 0");
+			t.asserteq(int inst[1].start, 1767344400, "daily exact 1");
+			t.asserteq(int inst[2].start, 1767430800, "daily exact 2");
+		}
+	}
+	(cal, err) = ical->parse(array of byte weekly);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		if(len inst >= 3){
+			t.asserteq(int inst[0].start, 1767603600, "weekly MO");
+			t.asserteq(int inst[1].start, 1767776400, "weekly WE");
+			t.asserteq(int inst[2].start, 1767949200, "weekly FR");
+		}
+	}
+	(cal, err) = ical->parse(array of byte monthly);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1769763600, "monthly Jan");
+			t.asserteq(int inst[1].start, 1772182800, "monthly Feb");
+			t.asserteq(int inst[2].start, 1774602000, "monthly Mar");
+		}
+	}
+
+	# RFC 5545 example: every other week, WKST=SU, TU/TH.
+	rfc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rfc1\r\nDTSTAMP:19970901T000000Z\r\n"+
+		"DTSTART:19970902T090000Z\r\nDTEND:19970902T100000Z\r\n"+
+		"RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,TH;COUNT=4\r\n"+
+		"SUMMARY:TWICE PER WEEK\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rfc);
+	t.assert(err == nil, "parse rfc: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand rfc: "+err);
+		t.asserteq(len inst, 4, "rfc count");
+		if(len inst == 4){
+			t.asserteq(int inst[0].start, 873190800, "rfc Sep2");
+			t.asserteq(int inst[1].start, 873363600, "rfc Sep4");
+			t.asserteq(int inst[2].start, 874400400, "rfc Sep16");
+		}
+	}
+
+	# RDATE adds an occurrence.
+	rdate := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rd1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=2\r\n"+
+		"RDATE:20260105T090000Z\r\nSUMMARY:RD\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rdate);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand rdate: "+err);
+		t.asserteq(len inst, 3, "rdate count");
+		if(len inst == 3)
+			t.asserteq(int inst[2].start, 1767603600, "rdate instant");
+	}
+
+	# RECURRENCE-ID overrides one instance.
+	override := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:ov1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Base\r\n"+
+		"END:VEVENT\r\n"+
+		"BEGIN:VEVENT\r\n"+
+		"UID:ov1\r\nRECURRENCE-ID:20260102T090000Z\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260102T100000Z\r\nDTEND:20260102T110000Z\r\n"+
+		"SUMMARY:Moved\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte override);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand override: "+err);
+		t.asserteq(len inst, 3, "override count");
+		if(len inst == 3){
+			t.asserteq(int inst[1].start, 1767348000, "override start");
+			t.assertseq(inst[1].summary, "Moved", "override summary");
+			t.assert(inst[1].recur != "", "override recur id");
+		}
+	}
+
+	# UTF-8 folding and round-trip stability.
+	utf := "Café — résumé — naïve — long enough to fold across the seventy-five octet line limit — end";
+	utfics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:u8\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"SUMMARY:"+utf+"\r\nX-KEEP:yes\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte utfics);
+	t.assert(err == nil, "parse utf8: "+err);
+	if(cal != nil){
+		o1 := string ical->serialize(cal);
+		(cal2, e2) := ical->parse(array of byte o1);
+		t.assert(e2 == nil, "reparse utf8: "+e2);
+		if(cal2 != nil){
+			o2 := string ical->serialize(cal2);
+			t.assertseq(o2, o1, "round-trip stable");
+			ve2 := kid(cal2.root, "VEVENT");
+			if(ve2 != nil){
+				sp2 := ve2.get("SUMMARY");
+				if(sp2 != nil)
+					t.assertseq(sp2.text(), utf, "utf8 summary");
+			}
+		}
+	}
+
+	# Error cases.
+	(cal, err) = ical->parse(array of byte "BEGIN:VCALENDAR\r\nSUMMARY\r\nEND:VCALENDAR\r\n");
+	t.assert(cal == nil && err != nil, "malformed line refused");
+	(rbad, rerr) := ical->parse_rrule("FREQ=NOPE");
+	t.assert(rbad == nil && rerr != nil, "bad RRULE refused");
+	(badstamp, berr) := ical->parse_stamp(ref Prop("DTSTART", nil, "2026", nil, 0), tz->utc());
+	t.assert(badstamp == nil && berr != nil, "bad date refused");
+
+	finish(t);
+}
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+finish(t: ref Testing->T)
+{
+	if(testing->done(t)){
+		testing->summary(1, 0, 0);
+		return;
+	}
+	testing->summary(1, 1, 0);
+	raise "fail:ical tests failed";
+}
