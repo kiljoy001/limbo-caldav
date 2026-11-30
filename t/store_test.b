@@ -31,6 +31,14 @@ ics(uid: string): array of byte
 		"END:VEVENT\r\nEND:VCALENDAR\r\n");
 }
 
+addstr(a: array of string, s: string): array of string
+{
+	n := array[len a + 1] of string;
+	n[0:] = a;
+	n[len a] = s;
+	return n;
+}
+
 hex(d: array of byte): string
 {
 	h := "0123456789abcdef";
@@ -227,6 +235,40 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(ea == nil && eb == nil, "concurrent writes");
 	t.assert(ra != rb, "concurrent seqs differ");
 	t.asserteq(int caldev->head(st), 7, "concurrent head");
+
+	# Path escapes and malformed names are refused at every entry point.
+	bad: array of string;
+	bad = addstr(bad, "");
+	bad = addstr(bad, ".");
+	bad = addstr(bad, "..");
+	bad = addstr(bad, ".hidden");
+	bad = addstr(bad, "a/b");
+	bad = addstr(bad, "a\nb");
+	longname := "";
+	for(q := 0; q < 300; q++)
+		longname += "a";
+	bad = addstr(bad, longname);
+	escape := "/tmp/caldev-escape-" + epoch();
+	bad = addstr(bad, "../../../../tmp/caldev-escape-" + epoch());
+	for(bi := 0; bi < len bad; bi++){
+		(e, err) = caldev->write(st, "cal", bad[bi], ics(bad[bi]));
+		t.assert(e == nil && err != nil, "bad uid refused: "+bad[bi]);
+		(e, err) = caldev->lookup(st, "cal", bad[bi]);
+		t.assert(e == nil && err != nil, "bad uid lookup refused");
+		(data, err) = caldev->read(st, "cal", bad[bi]);
+		t.assert(data == nil && err != nil, "bad uid read refused");
+		(seq, err) = caldev->remove(st, "cal", bad[bi]);
+		t.assert(seq == big 0 && err != nil, "bad uid remove refused");
+		(m, err) = caldev->meta(st, bad[bi]);
+		t.assert(m == nil && err != nil, "bad collection meta refused");
+		err = caldev->setmeta(st, bad[bi], ref Meta("x", nil, nil, nil, nil, nil));
+		t.assert(err != nil, "bad collection setmeta refused");
+	}
+	# a valid filename with an escaping UID in the body is refused
+	(e, err) = caldev->write(st, "cal", "good", ics("../escape"));
+	t.assert(e == nil && err != nil, "bad body uid refused");
+	(ok, d) := sys->stat(escape);
+	t.assert(ok < 0, "nothing created outside root");
 
 	finish(t);
 }

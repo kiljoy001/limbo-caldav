@@ -16,6 +16,30 @@ lastseq: big;
 live: list of ref Entry;
 
 MaxObject: con 10*1024*1024;
+MaxName: con 255;
+
+validname(s: string): int
+{
+	if(len s == 0 || len s > MaxName)
+		return 0;
+	if(s == "." || s == ".." || s[0] == '.')
+		return 0;
+	for(i := 0; i < len s; i++){
+		c := s[i];
+		if(c == '/' || c == 0 || c < 32 || c == 127)
+			return 0;
+	}
+	return 1;
+}
+
+validpair(coll, uid: string): string
+{
+	if(!validname(coll))
+		return "caldev: bad collection name";
+	if(!validname(uid))
+		return "caldev: bad uid";
+	return nil;
+}
 LockStale: con 600;
 
 initstore(r: string): (ref Store, string)
@@ -277,6 +301,10 @@ head(s: ref Store): big
 
 lookup(s: ref Store, coll, uid: string): (ref Entry, string)
 {
+	err: string;
+	err = validpair(coll, uid);
+	if(err != nil)
+		return (nil, err);
 	for(l := live; l != nil; l = tl l){
 		e := hd l;
 		if(e.collection == coll && e.uid == uid)
@@ -287,6 +315,8 @@ lookup(s: ref Store, coll, uid: string): (ref Entry, string)
 
 ls(s: ref Store, coll: string): (array of ref Entry, string)
 {
+	if(!validname(coll))
+		return (nil, "caldev: bad collection name");
 	a: array of ref Entry;
 	for(l := live; l != nil; l = tl l)
 		if((hd l).collection == coll)
@@ -302,6 +332,8 @@ ls(s: ref Store, coll: string): (array of ref Entry, string)
 
 changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 {
+	if(!validname(coll))
+		return (nil, "caldev: bad collection name");
 	a: array of ref Change;
 	lines := loglines();
 	for(i := 0; i < len lines; i++){
@@ -331,6 +363,10 @@ objectpath(coll, uid: string, seq: big): string
 
 read(s: ref Store, coll, uid: string): (array of byte, string)
 {
+	terr: string;
+	terr = validpair(coll, uid);
+	if(terr != nil)
+		return (nil, terr);
 	(e, err) := lookup(s, coll, uid);
 	if(e == nil)
 		return (nil, err);
@@ -383,13 +419,17 @@ unlock()
 
 write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 {
-	if(coll == "" || uid == "")
-		return (nil, "caldev: empty collection or uid");
+	terr: string;
+	terr = validpair(coll, uid);
+	if(terr != nil)
+		return (nil, terr);
 	if(len data > MaxObject)
 		return (nil, "caldev: object too large");
 	u := uidof(data);
 	if(u == nil)
 		return (nil, "caldev: no UID");
+	if(!validname(u))
+		return (nil, "caldev: bad uid in object");
 	if(u != uid)
 		return (nil, "caldev: UID does not match filename");
 	err: string;
@@ -442,6 +482,10 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 
 remove(s: ref Store, coll, uid: string): (big, string)
 {
+	terr: string;
+	terr = validpair(coll, uid);
+	if(terr != nil)
+		return (big 0, terr);
 	err: string;
 	err = lock();
 	if(err != nil)
@@ -477,6 +521,8 @@ metapath(coll: string): string
 
 meta(s: ref Store, coll: string): (ref Meta, string)
 {
+	if(!validname(coll))
+		return (nil, "caldev: bad collection name");
 	m := ref Meta(nil, nil, nil, nil, nil, nil);
 	(data, err) := readfile(metapath(coll));
 	if(err != nil)
@@ -517,6 +563,8 @@ meta(s: ref Store, coll: string): (ref Meta, string)
 
 setmeta(s: ref Store, coll: string, m: ref Meta): string
 {
+	if(!validname(coll))
+		return "caldev: bad collection name";
 	err: string;
 	err = lock();
 	if(err != nil)
