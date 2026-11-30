@@ -76,6 +76,21 @@ writepath(path: string, data: array of byte)
 	fd = nil;
 }
 
+readfile_test(path: string): (array of byte, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, "open");
+	(ok, d) := sys->fstat(fd);
+	if(ok < 0)
+		return (nil, "stat");
+	buf := array[int d.length] of byte;
+	n := sys->read(fd, buf, len buf);
+	if(n < 0)
+		return (nil, "read");
+	return (buf[0:n], nil);
+}
+
 appendpath(path: string, data: array of byte)
 {
 	fd := sys->open(path, Sys->OWRITE);
@@ -269,6 +284,41 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(e == nil && err != nil, "bad body uid refused");
 	(ok, d) := sys->stat(escape);
 	t.assert(ok < 0, "nothing created outside root");
+
+	# A live lock is not considered stale early.
+	writepath(root + "/lock", array of byte ("0 " + epoch() + "\n"));
+	lc := chan of (int, string);
+	spawn writer(st, "live", lc);
+	sys->sleep(200);
+	(lockdata, lockerr) := readfile_test(root + "/lock");
+	t.assert(lockerr == nil && lockdata != nil, "live lock kept");
+	sys->remove(root + "/lock");
+	(lseq, lerr) := <-lc;
+	t.assert(lerr == nil, "live lock writer: "+lerr);
+
+	# Two contenders must not both break the same stale lock.
+	writepath(root + "/lock", array of byte "0 0 0\n");
+	sc := chan of (int, string);
+	spawn writer(st, "race1", sc);
+	spawn writer(st, "race2", sc);
+	(r1, e1) := <-sc;
+	(r2, e2) := <-sc;
+	t.assert(e1 == nil && e2 == nil, "stale race writes");
+	t.assert(r1 != r2, "stale race seqs differ");
+
+	# Two open stores keep independent state.
+	root2 := root + "-second";
+	st2: ref Store;
+	(st2, err) = caldev->initstore(root2);
+	t.assert(st2 != nil && err == nil, "second store open");
+	if(st2 != nil){
+		(e, err) = caldev->write(st2, "cal", "z", ics("z"));
+		t.assert(err == nil, "second store write: "+err);
+		(e, err) = caldev->lookup(st, "cal", "z");
+		t.assert(e == nil && err != nil, "stores are independent");
+		(data, err) = caldev->read(st2, "cal", "z");
+		t.assert(err == nil && data != nil, "second store read");
+	}
 
 	finish(t);
 }

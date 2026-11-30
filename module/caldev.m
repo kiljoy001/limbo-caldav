@@ -8,7 +8,6 @@ Caldev: module
 		displayname, description, color, order, timezone: string;
 		comps:	list of string;
 	};
-	Store: adt { root: string; };
 	Entry: adt {
 		collection, uid, etag: string;
 		seq, mtime:	big;
@@ -19,6 +18,12 @@ Caldev: module
 		seq, mtime:	big;
 		deleted:	int;
 	};
+	State: adt {
+		root:	string;
+		lastseq:	big;
+		live:	list of ref Entry;
+	};
+	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
 	reload:	fn(s: ref Store): string;

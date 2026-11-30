@@ -267,11 +267,13 @@ directly.
 
 Writer protocol:
 
-1. Create `store/lock` with `OEXCL`, write `pid seq time` and the
-   operation; on `EEXIST`, read the owner.  A lock older than 10
-   minutes is broken with a log line; otherwise wait with backoff
-   (10 ms, 20, 40, ... up to 1 s) and a 30 s deadline, then return
-   `busy`.
+1. Create `store/lock` with `OEXCL`, write `pid time`; on `EEXIST`,
+   read the owner.  A lock older than 10 minutes is taken over by a
+   waiter that first wins `store/lock.break` with `OEXCL`: only that
+   waiter re-checks the lock, removes a still-stale one, and removes
+   the break file.  A fresh lock is never removed by a waiter that
+   merely observed an older one.  Other waiters back off (10 ms, 20,
+   40, ... up to 1 s) to a 30 s deadline, then return `busy`.
 2. Re-read the last log record (or the in-memory tail), validate the
    object (iCalendar, UID, size), choose `seq = last + 1`.
 3. Write the immutable object file, `fwstat(fd, nulldir)` to flush
@@ -955,13 +957,18 @@ Caldev: module
 		displayname, description, color, order, timezone: string;
 		comps:	list of string;	# "VEVENT", "VTODO"
 	};
-	Store: adt { root: string; };
 	Entry: adt {
 		collection, uid, etag: string;
 		seq, mtime:	big;
 		size:	int;
 	};
 	Change: adt { collection, uid, etag: string; seq, mtime: big; deleted: int; };
+	State: adt {
+		root:	string;
+		lastseq:	big;
+		live:	list of ref Entry;
+	};
+	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
 	reload:	fn(s: ref Store): string;
@@ -987,7 +994,12 @@ Caldev: module
 ```
 
 `len`, `list` and `open` are Limbo keywords, so the interface uses
-`size`, `ls` and `initstore`.  `write` takes the lock, assigns `seq`,
+`size`, `ls` and `initstore`.  Collection and UID arguments are one
+path component: no `/`, no `.`/`..` or leading `.`, no NUL/control,
+at most 255 bytes; a UID read from the body is checked the same way.
+The store state (`lastseq`, live entries, root) lives in each `Store`,
+not in a module global, so one process may open several stores.
+`write` takes the lock, assigns `seq`,
 writes the immutable object,
 appends the log, returns the new entry.  It refuses an object over
 10 MiB or a UID that does not match the filename; callers add their

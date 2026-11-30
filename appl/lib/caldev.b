@@ -11,12 +11,9 @@ include "keyring.m";
 
 include "caldev.m";
 
-root: string;
-lastseq: big;
-live: list of ref Entry;
-
 MaxObject: con 10*1024*1024;
 MaxName: con 255;
+LockStale: con 600;
 
 validname(s: string): int
 {
@@ -40,8 +37,6 @@ validpair(coll, uid: string): string
 		return "caldev: bad uid";
 	return nil;
 }
-LockStale: con 600;
-
 initstore(r: string): (ref Store, string)
 {
 	sys = load Sys Sys->PATH;
@@ -49,13 +44,14 @@ initstore(r: string): (ref Store, string)
 	keyring = load Keyring Keyring->PATH;
 	if(daytime == nil || keyring == nil)
 		return (nil, "caldev: missing module");
-	root = r;
+	root := r;
 	while(len root > 0 && root[len root-1] == '/')
 		root = root[0:len root-1];
 	ensuredir(root);
 	ensuredir(root + "/objects");
 	ensuredir(root + "/collections");
-	s := ref Store(root);
+	st := ref State(root, big 0, nil);
+	s := ref Store(root, st);
 	return (s, reload(s));
 }
 
@@ -106,9 +102,9 @@ writefile(path: string, data: array of byte): string
 	return nil;
 }
 
-appendrecord(rec: string): string
+appendrecord(st: ref State, rec: string): string
 {
-	path := root + "/index.log";
+	path := st.root + "/index.log";
 	data: array of byte;
 	(old, oerr) := readfile(path);
 	if(oerr == nil && len old > 0 && old[len old-1] != byte '\n')
@@ -217,9 +213,9 @@ addchange(a: array of ref Change, c: ref Change): array of ref Change
 }
 
 # Complete lines only: a final line without '\n' is a torn append.
-loglines(): array of string
+loglines(st: ref State): array of string
 {
-	(data, err) := readfile(root + "/index.log");
+	(data, err) := readfile(st.root + "/index.log");
 	if(err != nil)
 		return nil;
 	s := string data;
@@ -234,44 +230,44 @@ loglines(): array of string
 	return a;
 }
 
-delentry(coll, uid: string)
+delentry(st: ref State, coll, uid: string)
 {
 	nl: list of ref Entry;
-	for(l := live; l != nil; l = tl l)
+	for(l := st.live; l != nil; l = tl l)
 		if((hd l).collection != coll || (hd l).uid != uid)
 			nl = hd l :: nl;
-	live = nl;
+	st.live = nl;
 }
 
-applyput(coll, uid: string, seq: big, mtime: big, hash: string, size: int)
+applyput(st: ref State, coll, uid: string, seq: big, mtime: big, hash: string, size: int)
 {
-	delentry(coll, uid);
-	live = ref Entry(coll, uid, "\"" + hash + "\"", seq, mtime, size) :: live;
-	if(seq > lastseq)
-		lastseq = seq;
+	delentry(st, coll, uid);
+	st.live = ref Entry(coll, uid, "\"" + hash + "\"", seq, mtime, size) :: st.live;
+	if(seq > st.lastseq)
+		st.lastseq = seq;
 }
 
-applydel(coll, uid: string, seq: big)
+applydel(st: ref State, coll, uid: string, seq: big)
 {
-	delentry(coll, uid);
-	if(seq > lastseq)
-		lastseq = seq;
+	delentry(st, coll, uid);
+	if(seq > st.lastseq)
+		st.lastseq = seq;
 }
 
-applymeta(seq: big)
+applymeta(st: ref State, seq: big)
 {
-	if(seq > lastseq)
-		lastseq = seq;
+	if(seq > st.lastseq)
+		st.lastseq = seq;
 }
 
 reload(s: ref Store): string
 {
 	if(s == nil)
 		return "caldev: nil store";
-	root = s.root;
-	live = nil;
-	lastseq = big 0;
-	lines := loglines();
+	st := s.st;
+	st.live = nil;
+	st.lastseq = big 0;
+	lines := loglines(st);
 	for(i := 0; i < len lines; i++){
 		f := split(lines[i], " ");
 		if(len f == 0)
@@ -280,15 +276,15 @@ reload(s: ref Store): string
 		"put" =>
 			if(len f != 7)
 				continue;
-			applyput(f[1], f[2], big f[3], big f[4], f[5], int f[6]);
+			applyput(st, f[1], f[2], big f[3], big f[4], f[5], int f[6]);
 		"del" =>
 			if(len f != 5)
 				continue;
-			applydel(f[1], f[2], big f[3]);
+			applydel(st, f[1], f[2], big f[3]);
 		"meta" =>
 			if(len f != 4)
 				continue;
-			applymeta(big f[2]);
+			applymeta(st, big f[2]);
 		}
 	}
 	return nil;
@@ -296,16 +292,18 @@ reload(s: ref Store): string
 
 head(s: ref Store): big
 {
-	return lastseq;
+	st := s.st;
+	return st.lastseq;
 }
 
 lookup(s: ref Store, coll, uid: string): (ref Entry, string)
 {
+	st := s.st;
 	err: string;
 	err = validpair(coll, uid);
 	if(err != nil)
 		return (nil, err);
-	for(l := live; l != nil; l = tl l){
+	for(l := st.live; l != nil; l = tl l){
 		e := hd l;
 		if(e.collection == coll && e.uid == uid)
 			return (e, nil);
@@ -315,10 +313,11 @@ lookup(s: ref Store, coll, uid: string): (ref Entry, string)
 
 ls(s: ref Store, coll: string): (array of ref Entry, string)
 {
+	st := s.st;
 	if(!validname(coll))
 		return (nil, "caldev: bad collection name");
 	a: array of ref Entry;
-	for(l := live; l != nil; l = tl l)
+	for(l := st.live; l != nil; l = tl l)
 		if((hd l).collection == coll)
 			a = addentry(a, hd l);
 	# stable by uid
@@ -332,10 +331,11 @@ ls(s: ref Store, coll: string): (array of ref Entry, string)
 
 changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 {
+	st := s.st;
 	if(!validname(coll))
 		return (nil, "caldev: bad collection name");
 	a: array of ref Change;
-	lines := loglines();
+	lines := loglines(st);
 	for(i := 0; i < len lines; i++){
 		f := split(lines[i], " ");
 		if(len f == 0)
@@ -356,13 +356,14 @@ changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 	return (a, nil);
 }
 
-objectpath(coll, uid: string, seq: big): string
+objectpath(st: ref State, coll, uid: string, seq: big): string
 {
-	return root + "/objects/" + coll + "/" + uid + "/" + string seq + ".ics";
+	return st.root + "/objects/" + coll + "/" + uid + "/" + string seq + ".ics";
 }
 
 read(s: ref Store, coll, uid: string): (array of byte, string)
 {
+	st := s.st;
 	terr: string;
 	terr = validpair(coll, uid);
 	if(terr != nil)
@@ -370,7 +371,7 @@ read(s: ref Store, coll, uid: string): (array of byte, string)
 	(e, err) := lookup(s, coll, uid);
 	if(e == nil)
 		return (nil, err);
-	(data, rerr) := readfile(objectpath(coll, uid, e.seq));
+	(data, rerr) := readfile(objectpath(st, coll, uid, e.seq));
 	if(rerr != nil)
 		return (nil, rerr);
 	if("\"" + sha(data) + "\"" != e.etag)
@@ -378,9 +379,38 @@ read(s: ref Store, coll, uid: string): (array of byte, string)
 	return (data, nil);
 }
 
-lock(): string
+lockstale(path: string): int
 {
-	lp := root + "/lock";
+	(data, rerr) := readfile(path);
+	if(rerr == nil){
+		f := split(string data, " ");
+		if(len f >= 2)
+			return now() - big f[1] > big LockStale;
+	}
+	(ok, d) := sys->stat(path);
+	if(ok >= 0)
+		return now() - big d.mtime > big LockStale;
+	return 0;
+}
+
+breakstale(path: string): int
+{
+	(data, rerr) := readfile(path);
+	if(rerr == nil){
+		f := split(string data, " ");
+		if(len f >= 2)
+			return now() - big f[1] > big 10;
+	}
+	(ok, d) := sys->stat(path);
+	if(ok >= 0)
+		return now() - big d.mtime > big 10;
+	return 0;
+}
+
+lock(st: ref State): string
+{
+	lp := st.root + "/lock";
+	bp := lp + ".break";
 	deadline := now() + big 30;
 	for(;;){
 		fd := sys->create(lp, Sys->OWRITE|Sys->OEXCL, 8r600);
@@ -390,21 +420,23 @@ lock(): string
 			fd = nil;
 			return nil;
 		}
-		# stale?
-		(data, rerr) := readfile(lp);
-		stale := 0;
-		if(rerr == nil){
-			f := split(string data, " ");
-			if(len f >= 2 && now() - big f[1] > big LockStale)
-				stale = 1;
-		}else{
-			(ok, d) := sys->stat(lp);
-			if(ok >= 0 && now() - big d.mtime > big LockStale)
-				stale = 1;
-		}
-		if(stale){
-			sys->remove(lp);
-			continue;
+		if(lockstale(lp)){
+			# Only one waiter may be the breaker.  The break file is
+			# the atomic arbiter; a fresh lock is never removed by a
+			# waiter that merely observed the old one.
+			bfd := sys->create(bp, Sys->OWRITE|Sys->OEXCL, 8r600);
+			if(bfd != nil){
+				sys->fprint(bfd, "%d %bd\n", sys->pctl(0, nil), now());
+				sys->fwstat(bfd, sys->nulldir);
+				bfd = nil;
+				# re-check after winning the break
+				if(lockstale(lp))
+					sys->remove(lp);
+				sys->remove(bp);
+				continue;
+			}
+			if(breakstale(bp))
+				sys->remove(bp);
 		}
 		if(now() >= deadline)
 			return "caldev: busy";
@@ -412,13 +444,14 @@ lock(): string
 	}
 }
 
-unlock()
+unlock(st: ref State)
 {
-	sys->remove(root + "/lock");
+	sys->remove(st.root + "/lock");
 }
 
 write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 {
+	st := s.st;
 	terr: string;
 	terr = validpair(coll, uid);
 	if(terr != nil)
@@ -433,21 +466,21 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 	if(u != uid)
 		return (nil, "caldev: UID does not match filename");
 	err: string;
-	err = lock();
+	err = lock(st);
 	if(err != nil)
 		return (nil, err);
 	err = reload(s);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return (nil, err);
 	}
-	seq := lastseq + big 1;
-	ensuredir(root + "/objects/" + coll);
-	ensuredir(root + "/objects/" + coll + "/" + uid);
-	path := objectpath(coll, uid, seq);
+	seq := st.lastseq + big 1;
+	ensuredir(st.root + "/objects/" + coll);
+	ensuredir(st.root + "/objects/" + coll + "/" + uid);
+	path := objectpath(st, coll, uid, seq);
 	fd := sys->create(path, Sys->OWRITE|Sys->OEXCL, 8r666);
 	if(fd == nil){
-		unlock();
+		unlock(st);
 		return (nil, "caldev: create object: "+sys->sprint("%r"));
 	}
 	n := 0;
@@ -455,7 +488,7 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 		m := sys->write(fd, data[n:], len data - n);
 		if(m <= 0){
 			fd = nil;
-			unlock();
+			unlock(st);
 			return (nil, "caldev: write object: "+sys->sprint("%r"));
 		}
 		n += m;
@@ -466,65 +499,67 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 	hash := sha(data);
 	rec := "put " + coll + " " + uid + " " + string seq + " " +
 		string mtime + " " + hash + " " + string len data + "\n";
-	err = appendrecord(rec);
+	err = appendrecord(st, rec);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return (nil, "caldev: append log: "+err);
 	}
-	applyput(coll, uid, seq, mtime, hash, len data);
+	applyput(st, coll, uid, seq, mtime, hash, len data);
 	e: ref Entry;
 	(ee, eerr) := lookup(s, coll, uid);
 	e = ee;
 	eerr = eerr;
-	unlock();
+	unlock(st);
 	return (e, nil);
 }
 
 remove(s: ref Store, coll, uid: string): (big, string)
 {
+	st := s.st;
 	terr: string;
 	terr = validpair(coll, uid);
 	if(terr != nil)
 		return (big 0, terr);
 	err: string;
-	err = lock();
+	err = lock(st);
 	if(err != nil)
 		return (big 0, err);
 	err = reload(s);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return (big 0, err);
 	}
 	(e, eerr) := lookup(s, coll, uid);
 	if(e == nil){
-		unlock();
+		unlock(st);
 		return (big 0, "caldev: no such object");
 	}
-	seq := lastseq + big 1;
+	seq := st.lastseq + big 1;
 	mtime := now();
 	rec := "del " + coll + " " + uid + " " + string seq + " " +
 		string mtime + "\n";
-	err = appendrecord(rec);
+	err = appendrecord(st, rec);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return (big 0, "caldev: append log: "+err);
 	}
-	applydel(coll, uid, seq);
-	unlock();
+	applydel(st, coll, uid, seq);
+	unlock(st);
 	return (seq, nil);
 }
 
-metapath(coll: string): string
+metapath(st: ref State, coll: string): string
 {
-	return root + "/collections/" + coll + "/meta";
+	return st.root + "/collections/" + coll + "/meta";
 }
 
 meta(s: ref Store, coll: string): (ref Meta, string)
 {
+	st := s.st;
 	if(!validname(coll))
 		return (nil, "caldev: bad collection name");
 	m := ref Meta(nil, nil, nil, nil, nil, nil);
-	(data, err) := readfile(metapath(coll));
+	(data, err) := readfile(metapath(st, coll));
 	if(err != nil)
 		return (m, nil);
 	text := string data;
@@ -563,18 +598,19 @@ meta(s: ref Store, coll: string): (ref Meta, string)
 
 setmeta(s: ref Store, coll: string, m: ref Meta): string
 {
+	st := s.st;
 	if(!validname(coll))
 		return "caldev: bad collection name";
 	err: string;
-	err = lock();
+	err = lock(st);
 	if(err != nil)
 		return err;
 	err = reload(s);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return err;
 	}
-	ensuredir(root + "/collections/" + coll);
+	ensuredir(st.root + "/collections/" + coll);
 	text := "";
 	if(m.displayname != nil)
 		text += "displayname=" + m.displayname + "\n";
@@ -595,20 +631,20 @@ setmeta(s: ref Store, coll: string, m: ref Meta): string
 		}
 		text += "comps=" + cs + "\n";
 	}
-	err = writefile(metapath(coll), array of byte text);
+	err = writefile(metapath(st, coll), array of byte text);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return "caldev: meta: "+err;
 	}
-	seq := lastseq + big 1;
+	seq := st.lastseq + big 1;
 	rec := "meta " + coll + " " + string seq + " " + string now() + "\n";
-	err = appendrecord(rec);
+	err = appendrecord(st, rec);
 	if(err != nil){
-		unlock();
+		unlock(st);
 		return "caldev: append log: "+err;
 	}
-	applymeta(seq);
-	unlock();
+	applymeta(st, seq);
+	unlock(st);
 	return nil;
 }
 
