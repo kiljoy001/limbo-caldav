@@ -123,6 +123,17 @@ init(nil: ref Draw->Context, nil: list of string)
 		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
 		t.assert(err == nil, "expand weekly: "+err);
 		t.asserteq(len inst, 6, "weekly count");
+		if(len inst >= 2)
+			t.asserteq(int (inst[1].end-inst[1].start), 3600, "weekly end 1h");
+		if(len inst >= 3)
+			t.asserteq(int (inst[2].end-inst[2].start), 3600, "weekly end 1h 2");
+		if(len inst >= 2){
+			(w2, e2) := ical->expand(cal, tz->utc(), inst[1].start + big 1800,
+						 big 2000000000, 100);
+			t.assert(e2 == nil, "window expand: "+e2);
+			t.assert(len w2 >= 1 && w2[0].start == inst[1].start,
+				 "window inside occurrence 2");
+		}
 	}
 
 	# Monthly, last Friday, COUNT=3.
@@ -404,6 +415,8 @@ init(nil: ref Draw->Context, nil: list of string)
 			t.asserteq(int inst[0].start, 1767258000, "interval 0");
 			t.asserteq(int inst[1].start, 1767430800, "interval 1");
 			t.asserteq(int inst[2].start, 1767603600, "interval 2");
+			for(k := 0; k < 3; k++)
+				t.asserteq(int (inst[k].end-inst[k].start), 3600, "interval end 1h");
 		}
 	}
 
@@ -591,7 +604,16 @@ init(nil: ref Draw->Context, nil: list of string)
 		"RRULE:FREQ=DAILY;COUNT=10\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"));
 	if(cal != nil){
 		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 2);
-		t.assert(err != nil && len inst == 2, "limit returns error");
+		t.assert(err != nil && len inst == 2, "limit overflow returns error");
+	}
+	# Exact fit: two occurrences, limit two, no error.
+	fit := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:fit\r\nDTSTART:20260101T090000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte fit);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 2);
+		t.assert(err == nil && len inst == 2, "limit exact fit");
 	}
 
 	# BYMONTHDAY=-1: last day of each month.
@@ -608,6 +630,24 @@ init(nil: ref Draw->Context, nil: list of string)
 			t.asserteq(int inst[0].start, 1769850000, "bymonthday Jan");
 			t.asserteq(int inst[1].start, 1772269200, "bymonthday Feb");
 			t.asserteq(int inst[2].start, 1774947600, "bymonthday Mar");
+		}
+	}
+
+	# Multi-day all-day recurrence preserves its three-day length.
+	multi := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:md\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;VALUE=DATE:20260101\r\nDTEND;VALUE=DATE:20260104\r\n"+
+		"RRULE:FREQ=WEEKLY;COUNT=2\r\nSUMMARY:Multi\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte multi);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 2, "multi allday count");
+		if(len inst == 2){
+			t.asserteq(int (inst[0].end-inst[0].start), 3*86400, "multi allday end 0");
+			t.asserteq(int (inst[1].end-inst[1].start), 3*86400, "multi allday end 1");
+			t.asserteq(int inst[1].start, 1767830400, "multi allday start 1");
+			t.asserteq(int inst[1].end, 1768089600, "multi allday end 1");
 		}
 	}
 

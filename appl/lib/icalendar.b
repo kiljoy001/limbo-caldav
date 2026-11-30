@@ -916,6 +916,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			end = st.sec + big 86400;
 		else
 			end = st.sec;
+		dur := end - st.sec;
 		# base occurrence list and per-occurrence end
 		starts: array of big;
 		ends: array of big;
@@ -925,13 +926,13 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			(r, err) = parse_rrule(rp.value);
 			if(err != nil)
 				return (res, err);
-			(starts, err) = gen(r, st, ezone, t1 + big 86400, limit);
+			(starts, err) = gen(r, st, ezone, t1 + big 86400, limit+1);
 			if(err != nil)
 				return (res, err);
 		}else
 			starts = addbig(starts, st.sec);
 		for(j := 0; j < len starts; j++)
-			ends = addbig(ends, end);
+			ends = addbig(ends, starts[j] + dur);
 		# RDATE
 		for(rl := c.all("RDATE"); rl != nil; rl = tl rl){
 			p := hd rl;
@@ -969,6 +970,8 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 				if(rerr == nil){
 					if(rddur >= big 0)
 						rde = rs.sec + rddur;
+					else if(slash < 0)
+						rde = rs.sec + dur;
 					starts = addbig(starts, rs.sec);
 					ends = addbig(ends, rde);
 				}
@@ -1032,7 +1035,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 					if(e4 == nil)
 						useend = e3;
 				}else
-					useend = start + (occend - start);
+					useend = start + dur;
 				rg := ec.get("RECURRENCE-ID");
 				if(rg != nil)
 					recur = rg.value;
@@ -1044,12 +1047,12 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 				break;
 			if(iend <= from)
 				continue;
+			if(len res >= limit)
+				return (res, "icalendar: limit exceeded");
 			ins := ref Instance(uid(use), recur, start, iend, useallday,
 					    textof(use, "SUMMARY"), textof(use, "LOCATION"),
 					    textof(use, "STATUS"), nil);
 			res = addinst(res, ins);
-			if(len res >= limit)
-				return (res, "icalendar: limit exceeded");
 		}
 	}
 	return (res, nil);
