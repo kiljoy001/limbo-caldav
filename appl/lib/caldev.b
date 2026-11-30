@@ -1111,9 +1111,11 @@ dayjson(s: ref Store, date: string): array of byte
 	out := "{\"schema\":\"instances\",\"date\":\"" + jesc(date) + "\",\"zone\":\"UTC\",\"instances\":[";
 	first := 1;
 	if(d >= 0){
-		evs := sortanddedup(collect(s.st, big d*big 86400, big (d+1)*big 86400));
+		day0 := big d*big 86400;
+		day1 := big (d+1)*big 86400;
+		evs := sortanddedup(collect(s.st, day0, day1));
 		for(i := 0; i < len evs; i++){
-			if(evs[i].date != date)
+			if(evs[i].start >= day1 || evs[i].end <= day0)
 				continue;
 			if(!first)
 				out += ",";

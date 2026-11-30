@@ -121,6 +121,9 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(err != nil) raise "fail:seed2:"+err;
 	(e, err) = caldev->write(st, "cal", "u3", u3);
 	if(err != nil) raise "fail:seed3:"+err;
+	u4 := allday("u4", "20260120", "20260123", "Conference");
+	(e, err) = caldev->write(st, "cal", "u4", u4);
+	if(err != nil) raise "fail:seed4:"+err;
 
 	(es, lserr) := caldev->ls(st, "cal");
 	cmd := load Cmd "/dis/caldev.dis";
@@ -145,7 +148,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assertseq(string data, "All day  Trip\n", "all-day line");
 	(data, err) = readpath("/mnt/cal/calendar.status");
 	if(data != nil)
-		t.assertseq(string data, "1 year · 3 events\n", "status line");
+		t.assertseq(string data, "1 year · 4 events\n", "status line");
 
 	(data, err) = readpath("/mnt/cal/calendars/local/cal/u1.ics");
 	t.assert(err == nil && data != nil, "raw object read");
@@ -163,12 +166,53 @@ init(nil: ref Draw->Context, nil: list of string)
 	(data, err) = readpath("/mnt/cal/range/2026-01-15-2026-01-16");
 	if(data != nil)
 		t.assert(strstr(string data, "\"uid\":\"u2\"") >= 0, "range json");
+	# multi-day event appears on every overlapped day in day/
+	(data, err) = readpath("/mnt/cal/day/2026-01-21");
+	if(data != nil)
+		t.assert(strstr(string data, "\"uid\":\"u4\"") >= 0, "multi-day day");
+	# directories enumerate their entries
+	names := dirnames("/mnt/cal/day");
+	t.assert(hasname(names, "2026-01-15"), "day dir enumerates dates");
+	names = dirnames("/mnt/cal/range");
+	t.assert(hasname(names, "2026-01-15-2026-01-21"), "range dir enumerates weeks");
 	(data, err) = readpath("/mnt/cal/ctl");
 	if(data != nil)
 		t.assertseq(string data, "ok\n", "ctl stub");
 
 	sys->unmount(nil, "/mnt/cal");
 	finish(t);
+}
+
+dirnames(path: string): array of string
+{
+	a: array of string;
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	for(;;){
+		(n, ds) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++)
+			a = addname(a, ds[i].name);
+	}
+	return a;
+}
+
+addname(a: array of string, s: string): array of string
+{
+	n := array[len a + 1] of string;
+	n[0:] = a;
+	n[len a] = s;
+	return n;
+}
+
+hasname(a: array of string, s: string): int
+{
+	for(i := 0; i < len a; i++)
+		if(a[i] == s)
+			return 1;
+	return 0;
 }
 
 epoch(): string

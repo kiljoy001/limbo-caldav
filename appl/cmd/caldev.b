@@ -248,8 +248,14 @@ navigator(navops: chan of ref Navop)
 						ents = appendq(ents, qpath(Qobj, i, 0));
 						ents = appendq(ents, qpath(Qetag, i, 0));
 					}
-			Qdaydir or Qrangedir =>
-				;
+			Qdaydir =>
+				td := daynum(todayof());
+				for(d := td-365; d <= td+365; d++)
+					ents = appendq(ents, qpath(Qdayjson, d, 0));
+			Qrangedir =>
+				td := daynum(todayof());
+				for(d := td-365; d+6 <= td+365; d++)
+					ents = appendq(ents, qpath(Qrangefile, d, d+6));
 			}
 			i := 0;
 			for(j := 0; j < len ents && n.count > 0; j++){
