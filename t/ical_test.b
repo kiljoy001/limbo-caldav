@@ -152,6 +152,10 @@ init(nil: ref Draw->Context, nil: list of string)
 		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
 		t.assert(err == nil, "expand exdate: "+err);
 		t.asserteq(len inst, 2, "exdate count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1767258000, "exdate first");
+			t.asserteq(int inst[1].start, 1767430800, "exdate skips second");
+		}
 	}
 
 	# UNTIL is inclusive.
@@ -166,6 +170,10 @@ init(nil: ref Draw->Context, nil: list of string)
 		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
 		t.assert(err == nil, "expand until: "+err);
 		t.asserteq(len inst, 3, "until inclusive");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1767258000, "until first");
+			t.asserteq(int inst[2].start, 1767430800, "until last inclusive");
+		}
 	}
 
 	# BYSETPOS: first weekday of the month.
@@ -195,7 +203,8 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.asserteq(len inst, 1, "allday count");
 		if(len inst == 1){
 			t.asserteq(inst[0].allday, 1, "allday flag");
-			t.asserteq(int (inst[0].end-inst[0].start), 2*86400, "allday duration");
+			t.asserteq(int inst[0].start, 1767225600, "allday start");
+			t.asserteq(int inst[0].end, 1767398400, "allday end exclusive");
 		}
 	}
 
@@ -286,6 +295,7 @@ init(nil: ref Draw->Context, nil: list of string)
 			t.asserteq(int inst[0].start, 873190800, "rfc Sep2");
 			t.asserteq(int inst[1].start, 873363600, "rfc Sep4");
 			t.asserteq(int inst[2].start, 874400400, "rfc Sep16");
+			t.asserteq(int inst[3].start, 874573200, "rfc Sep18");
 		}
 	}
 
@@ -359,8 +369,247 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(cal == nil && err != nil, "malformed line refused");
 	(rbad, rerr) := ical->parse_rrule("FREQ=NOPE");
 	t.assert(rbad == nil && rerr != nil, "bad RRULE refused");
+	(rbad, rerr) = ical->parse_rrule("COUNT=3");
+	t.assert(rbad == nil && rerr != nil, "RRULE without FREQ refused");
+	(rbad, rerr) = ical->parse_rrule("FREQ=DAILY;COUNT=3;UNTIL=20260102T090000Z");
+	t.assert(rbad == nil && rerr != nil, "RRULE COUNT+UNTIL refused");
 	(badstamp, berr) := ical->parse_stamp(ref Prop("DTSTART", nil, "2026", nil, 0), tz->utc());
 	t.assert(badstamp == nil && berr != nil, "bad date refused");
+
+	# RFC 5545 3.8.5.3: daily, interval, until, exact instants.
+	rfc_daily := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rd\r\nDTSTAMP:19970901T000000Z\r\n"+
+		"DTSTART:19970902T090000Z\r\nDTEND:19970902T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=10\r\nSUMMARY:Daily\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rfc_daily);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 10, "rfc daily count");
+		if(len inst == 10){
+			t.asserteq(int inst[0].start, 873190800, "rfc daily first");
+			t.asserteq(int inst[9].start, 873968400, "rfc daily last");
+		}
+	}
+	interval := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:ri\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;INTERVAL=2;COUNT=3\r\nSUMMARY:Every other\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte interval);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "interval count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1767258000, "interval 0");
+			t.asserteq(int inst[1].start, 1767430800, "interval 1");
+			t.asserteq(int inst[2].start, 1767603600, "interval 2");
+		}
+	}
+
+	# BYSETPOS: last weekday of the month, exact.
+	lastweekday := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:lw\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260130T090000Z\r\nDTEND:20260130T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3\r\n"+
+		"SUMMARY:Last weekday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte lastweekday);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "lastweekday count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1769763600, "lastweekday Jan");
+			t.asserteq(int inst[1].start, 1772182800, "lastweekday Feb");
+			t.asserteq(int inst[2].start, 1774947600, "lastweekday Mar");
+		}
+	}
+
+	# BYWEEKNO=20, Monday, two years.
+	weekno := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:wn\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260511T090000Z\r\nDTEND:20260511T100000Z\r\n"+
+		"RRULE:FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO;COUNT=2\r\nSUMMARY:Week 20\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte weekno);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 2, "byweekno count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1778490000, "byweekno 2026");
+			t.asserteq(int inst[1].start, 1810544400, "byweekno 2027");
+		}
+	}
+
+	# BYYEARDAY=100, three years (leap year shifts the date).
+	yearday := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:yd\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260410T090000Z\r\nDTEND:20260410T100000Z\r\n"+
+		"RRULE:FREQ=YEARLY;BYYEARDAY=100;COUNT=3\r\nSUMMARY:Day 100\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte yearday);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "byyearday count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1775811600, "byyearday 2026");
+			t.asserteq(int inst[1].start, 1807347600, "byyearday 2027");
+			t.asserteq(int inst[2].start, 1838883600, "byyearday 2028");
+		}
+	}
+
+	# RDATE with a PERIOD has its own end.
+	rperiod := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rp\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=1\r\n"+
+		"RDATE;VALUE=PERIOD:20260105T090000Z/20260105T110000Z\r\n"+
+		"SUMMARY:Period\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rperiod);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 2, "rdate period count");
+		if(len inst == 2){
+			t.asserteq(int inst[1].start, 1767603600, "rdate period start");
+			t.asserteq(int inst[1].end, 1767610800, "rdate period end");
+		}
+	}
+
+	# EXDATE with TZID removes the DST day.
+	extz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:et\r\nDTSTAMP:20260301T000000Z\r\n"+
+		"DTSTART;TZID=America/New_York:20260307T090000\r\n"+
+		"DTEND;TZID=America/New_York:20260307T100000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\n"+
+		"EXDATE;TZID=America/New_York:20260308T090000\r\nSUMMARY:EX TZ\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte extz);
+	(z, zerr) := tz->zone("America/New_York");
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, z, big 0, big 2000000000, 100);
+		t.asserteq(len inst, 2, "exdate tzid count");
+		if(len inst == 2)
+			t.asserteq(int inst[1].start, 1773061200, "exdate tzid next day");
+	}
+
+	# RRULE with TZID across fall-back (fold 0) and the spring gap.
+	fall := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:fb\r\nDTSTAMP:20261001T000000Z\r\n"+
+		"DTSTART;TZID=America/New_York:20261031T013000\r\n"+
+		"DTEND;TZID=America/New_York:20261031T023000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Fall\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte fall);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, z, big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "fall count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1793424600, "fall 0");
+			t.asserteq(int inst[1].start, 1793511000, "fall fold0");
+			t.asserteq(int inst[2].start, 1793601000, "fall next");
+		}
+	}
+	gap := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:gp\r\nDTSTAMP:20260301T000000Z\r\n"+
+		"DTSTART;TZID=America/New_York:20260307T023000\r\n"+
+		"DTEND;TZID=America/New_York:20260307T033000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Gap\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte gap);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, z, big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "gap count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1772868600, "gap 0");
+			t.asserteq(int inst[1].start, 1772955000, "gap shifts forward");
+			t.asserteq(int inst[2].start, 1773037800, "gap next");
+		}
+	}
+
+	# Escaping of ; , \ and newline.
+	esc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:esc\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"SUMMARY:a\\;b\\,c\\\\d\\ne\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte esc);
+	if(cal != nil){
+		ve := kid(cal.root, "VEVENT");
+		if(ve != nil){
+			sp := ve.get("SUMMARY");
+			if(sp != nil)
+				t.assertseq(sp.text(), "a;b,c\\d\ne", "escaping");
+		}
+	}
+
+	# A fold inside a multibyte character unfolds to the original.
+	mb := "Café";
+	split := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:mb\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"SUMMARY:"+mb[0:4]+"\r\n "+mb[4:]+"\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte split);
+	if(cal != nil){
+		ve := kid(cal.root, "VEVENT");
+		if(ve != nil){
+			sp := ve.get("SUMMARY");
+			if(sp != nil)
+				t.assertseq(sp.text(), mb, "unfold inside multibyte");
+		}
+	}
+
+	# Round-trip corpus: VTIMEZONE, VALARM and unknown X- properties.
+	corpus := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\n"+
+		"BEGIN:VTIMEZONE\r\nTZID:Custom\r\nBEGIN:STANDARD\r\n"+
+		"DTSTART:19700101T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0000\r\n"+
+		"TZNAME:UTC\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n"+
+		"BEGIN:VEVENT\r\nUID:corpus\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"X-A;P=\"a:b;c\":v\r\n"+
+		"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n"+
+		"DESCRIPTION:Reminder\r\nEND:VALARM\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte corpus);
+	t.assert(err == nil, "parse corpus: "+err);
+	if(cal != nil){
+		o1 := string ical->serialize(cal);
+		(cal2, e2) := ical->parse(array of byte o1);
+		t.assert(e2 == nil, "reparse corpus: "+e2);
+		if(cal2 != nil){
+			o2 := string ical->serialize(cal2);
+			t.assertseq(o2, o1, "corpus byte stable");
+		}
+	}
+
+	# Error cases: unterminated, END mismatch, RRULE, limit.
+	(cal, err) = ical->parse(array of byte "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n");
+	t.assert(cal == nil && err != nil, "unterminated refused");
+	(cal, err) = ical->parse(array of byte "BEGIN:VCALENDAR\r\nEND:VEVENT\r\n");
+	t.assert(cal == nil && err != nil, "END mismatch refused");
+	(cal, err) = ical->parse(array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:lim\r\nDTSTART:20260101T090000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=10\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"));
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 2);
+		t.assert(err != nil && len inst == 2, "limit returns error");
+	}
+
+	# BYMONTHDAY=-1: last day of each month.
+	bymd := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bm\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260131T090000Z\r\nDTEND:20260131T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3\r\nSUMMARY:Last day\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bymd);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.asserteq(len inst, 3, "bymonthday count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1769850000, "bymonthday Jan");
+			t.asserteq(int inst[1].start, 1772269200, "bymonthday Feb");
+			t.asserteq(int inst[2].start, 1774947600, "bymonthday Mar");
+		}
+	}
 
 	finish(t);
 }

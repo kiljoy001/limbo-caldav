@@ -92,13 +92,17 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(c.h, 1, "fold0 local hour");
 	t.asserteq(c.mi, 30, "fold0 local minute");
 
-	# Europe/Berlin and a southern zone.
+	# Europe/Berlin: both sides of its spring and fall transitions.
 	(z, err) = tz->zone("Europe/Berlin");
 	t.assert(err == nil, "load Europe/Berlin: "+err);
 	if(z != nil){
 		(sec, err) = z.local2utc(2026, 7, 1, 12, 0, 0, 0);
 		t.assert(err == nil, "Berlin local2utc: "+err);
 		t.asserteq(z.offset(sec), 2*3600, "Berlin summer offset");
+		t.asserteq(z.offset(big 1774745999), 3600, "Berlin before spring");
+		t.asserteq(z.offset(big 1774746000), 7200, "Berlin at spring");
+		t.asserteq(z.offset(big 1792889999), 7200, "Berlin before fall");
+		t.asserteq(z.offset(big 1792890000), 3600, "Berlin at fall");
 	}
 	(z, err) = tz->zone("Australia/Sydney");
 	t.assert(err == nil, "load Australia/Sydney: "+err);
@@ -106,7 +110,16 @@ init(nil: ref Draw->Context, nil: list of string)
 		(sec, err) = z.local2utc(2026, 1, 15, 12, 0, 0, 0);
 		t.assert(err == nil, "Sydney local2utc: "+err);
 		t.asserteq(z.offset(sec), 11*3600, "Sydney summer offset");
+		t.asserteq(z.offset(big 1775318399), 11*3600, "Sydney before fall");
+		t.asserteq(z.offset(big 1775318400), 10*3600, "Sydney at fall");
+		t.asserteq(z.offset(big 1791043199), 10*3600, "Sydney before spring");
+		t.asserteq(z.offset(big 1791043200), 11*3600, "Sydney at spring");
 	}
+
+	# POSIX tail past the last explicit transition.
+	(z, err) = tz->zone("America/New_York");
+	t.asserteq(z.offset(big 4149619200), -4*3600, "NY 2101 summer tail");
+	t.asserteq(z.offset(big 4133980800), -5*3600, "NY 2101 winter tail");
 
 	# Unknown zone.
 	(z, err) = tz->zone("No/Such_Zone");

@@ -110,8 +110,10 @@ parse(data: array of byte): (ref Cal, string)
 				addkid(hd stack, c);
 			stack = c :: stack;
 		}else if(len line >= 4 && line[0:4] == "END:"){
-			if(stack != nil)
-				stack = tl stack;
+			name := line[4:];
+			if(stack == nil || (hd stack).name != name)
+				return (nil, "icalendar: END mismatch: "+name);
+			stack = tl stack;
 		}else{
 			(p, err) := parseprop(line);
 			if(err != nil)
@@ -122,6 +124,8 @@ parse(data: array of byte): (ref Cal, string)
 	}
 	if(root == nil)
 		return (nil, "icalendar: no component");
+	if(stack != nil)
+		return (nil, "icalendar: unterminated component: "+(hd stack).name);
 	return (ref Cal(root), nil);
 }
 
@@ -514,6 +518,10 @@ parse_rrule(s: string): (ref Rrule, string)
 		"BYSECOND" => r.bysec = intlist(val);
 		}
 	}
+	if(r.freq == 0)
+		return (nil, "icalendar: RRULE has no FREQ");
+	if(r.count > 0 && r.until != nil)
+		return (nil, "icalendar: COUNT and UNTIL together");
 	return (r, nil);
 }
 
@@ -786,8 +794,39 @@ monthcands(r: ref Rrule, y, m, startday: int): array of int
 	return a;
 }
 
+week1(year, wkst: int): int
+{
+	jan4 := days(year, 1, 4);
+	return jan4 - ((weekday(jan4) - wkst + 7) % 7);
+}
+
 yearcands(r: ref Rrule, y, m, startday: int): array of int
 {
+	if(len r.byweekno > 0){
+		a: array of int;
+		w1 := week1(y, r.wkst);
+		weeks := (week1(y+1, r.wkst) - w1)/7;
+		for(i := 0; i < len r.byweekno; i++){
+			v := r.byweekno[i];
+			w := v;
+			if(v < 0)
+				w = weeks + v + 1;
+			if(w < 1 || w > weeks)
+				continue;
+			start := w1 + (w-1)*7;
+			for(d := 0; d < 7; d++){
+				day := start + d;
+				(y2, m2, d2) := civil(day);
+				if(y2 != y)
+					continue;
+				wd := weekday(day);
+				if(len r.byday > 0 && !dayok(y2, m2, d2, wd, r.byday))
+					continue;
+				a = addint(a, day);
+			}
+		}
+		return a;
+	}
 	if(len r.byyday > 0){
 		a: array of int;
 		mdays := 365 + leap(y);
@@ -802,6 +841,31 @@ yearcands(r: ref Rrule, y, m, startday: int): array of int
 		return a;
 	}
 	return monthcands(r, y, m, startday);
+}
+
+parseduration(s: string): big
+{
+	i := 0;
+	if(i < len s && s[i] == 'P')
+		i++;
+	total := 0;
+	cur := 0;
+	for(; i < len s; i++){
+		c := s[i];
+		if(c >= '0' && c <= '9'){
+			cur = cur*10 + (int c - '0');
+			continue;
+		}
+		case c {
+		'W' => total += cur*7*86400;
+		'D' => total += cur*86400;
+		'H' => total += cur*3600;
+		'M' => total += cur*60;
+		'S' => total += cur;
+		}
+		cur = 0;
+	}
+	return big total;
 }
 
 expand(cal: ref Cal, zone: ref Tz->Zone,
@@ -852,8 +916,9 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			end = st.sec + big 86400;
 		else
 			end = st.sec;
-		# base occurrence list
+		# base occurrence list and per-occurrence end
 		starts: array of big;
+		ends: array of big;
 		rp := c.get("RRULE");
 		if(rp != nil){
 			r: ref Rrule;
@@ -865,6 +930,8 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 				return (res, err);
 		}else
 			starts = addbig(starts, st.sec);
+		for(j := 0; j < len starts; j++)
+			ends = addbig(ends, end);
 		# RDATE
 		for(rl := c.all("RDATE"); rl != nil; rl = tl rl){
 			p := hd rl;
@@ -876,10 +943,35 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 					last = i+1;
 				}
 			for(i = 0; i < len vals; i++){
-				vp := ref Prop("RDATE", p.params, vals[i], nil, 0);
+				val := vals[i];
+				rde := end;
+				rddur := big -1;
+				slash := -1;
+				for(j := 0; j < len val; j++)
+					if(val[j] == '/'){
+						slash = j;
+						break;
+					}
+				if(slash >= 0){
+					rgt := val[slash+1:];
+					val = val[0:slash];
+					if(len rgt > 0 && rgt[0] == 'P'){
+						rddur = parseduration(rgt);
+					}else{
+						rp2 := ref Prop("RDATE", p.params, rgt, nil, 0);
+						(rs2, rerr2) := parse_stamp(rp2, zone);
+						if(rerr2 == nil)
+							rde = rs2.sec;
+					}
+				}
+				vp := ref Prop("RDATE", p.params, val, nil, 0);
 				(rs, rerr) := parse_stamp(vp, zone);
-				if(rerr == nil)
+				if(rerr == nil){
+					if(rddur >= big 0)
+						rde = rs.sec + rddur;
 					starts = addbig(starts, rs.sec);
+					ends = addbig(ends, rde);
+				}
 			}
 		}
 		# EXDATE
@@ -902,6 +994,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 		}
 		for(i := 0; i < len starts; i++){
 			start := starts[i];
+			occend := ends[i];
 			dup := 0;
 			for(k := 0; k < len ex; k++)
 				if(ex[k] == start)
@@ -921,7 +1014,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 				}
 			}
 			use := c;
-			useend := end;
+			useend := occend;
 			useallday := allday;
 			recur := "";
 			if(ec != nil){
@@ -939,7 +1032,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 					if(e4 == nil)
 						useend = e3;
 				}else
-					useend = start + (end - st.sec);
+					useend = start + (occend - start);
 				rg := ec.get("RECURRENCE-ID");
 				if(rg != nil)
 					recur = rg.value;
@@ -956,7 +1049,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 					    textof(use, "STATUS"), nil);
 			res = addinst(res, ins);
 			if(len res >= limit)
-				return (res, nil);
+				return (res, "icalendar: limit exceeded");
 		}
 	}
 	return (res, nil);
