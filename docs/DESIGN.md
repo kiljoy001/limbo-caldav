@@ -56,7 +56,7 @@ service in the data path.**
    two-emu loopback tests, writes from both sides and the concurrent
    edit conflict.
 4. `calsrv`: HTTP server, WebDAV/CalDAV methods, authsrv/keyfs
-   Basic/Digest auth, ETag/ctag/sync tokens, interop tests.
+   Basic auth, ETag/ctag/sync tokens, interop tests.
 5. `calsync`: HTTP and 9P import/federation, after the server and 9P
    export are stable.
 
@@ -699,121 +699,69 @@ return 403 with `<D:supported-report/>`; they are not advertised in
 - **Consistency**: a token is only issued after the log append is
   flushed; a response never contains a change that is not durable.
 
-### 6.7 Auth: system accounts, Basic and Digest over TLS
+### 6.7 Auth: exactly two paths
 
-**No userpass RPC exists yet.**  `.ref` has no `auth_userpasswd`
+There are two authentication paths, and no more: factotum for
+Plan 9/Inferno clients, and one password path (HTTP Basic over TLS)
+for clients that speak HTTP.  No Digest, no HA1 block, no nonce state,
+and no change to keyfs.
+
+**Path 1: factotum (Plan 9/Inferno, 9P, calsync).**  A Plan 9 or
+Inferno client authenticates its Styx connection with its own host
+auth (`Auth`/Keyring, factotum/keyfs) as in §3.4; the authenticated id
+is the identity.  `calsync` uses a `proto=pass` key from the client's
+own factotum for outbound HTTP Basic to a remote server.  There is no
+server-side per-user key.
+
+**Path 2: HTTP Basic over TLS (phones, desktops).**  The client sends
+`Authorization: Basic base64(user:password)`; calsrv sends the
+credential to a local `authsrv` check, which verifies it against the
+EXISTING keyfs secret.  keyfs is not changed: no new file, no HA1, no
+duplicate credential.  `calsrv` stores no password, no key and no
+users file, and never mounts keyfs.
+
+**No userpass RPC exists.**  `.ref` has no `auth_userpasswd`
 equivalent.  `logind` is the login(6) certification signer, not a
 password check (`.ref/appl/cmd/auth/logind.b:1-6,33`); `keysrv` only
 changes a secret (`.ref/appl/cmd/auth/keysrv.b:3-5`); `keyfs` stores
 only `name`, `secret`, `expire`, `status`, `failed`
 (`.ref/appl/cmd/auth/keyfs.b:33-53,790-860`); `Login` has `secret` and
-`same`, not a verify call (`.ref/module/security.m:54-87`).  The
-auth server today can check a password only by reading keyfs and
-comparing `Login->secret` itself.
+`same`, not a verify call (`.ref/module/security.m:54-87`).
 
-**Smallest addition: a local `authsrv` check service.**  A new, small
-`authsrv` serves `/mnt/authsrv/userpasswd` and `/mnt/authsrv/digest`
-over 9P to local clients.  It runs as the keyfs owner (host owner),
-like `logind`, mounts the keyfs instance that serves that user, and
-reads `/mnt/keys/<user>/secret` (the `logind` pattern,
-`.ref/appl/cmd/auth/logind.b:511`) and the HA1 record below.  Keyfs
-serves only the user that started it
-(`.ref/appl/cmd/auth/keyfs.b:327-333`), so this is the only way to see
-all accounts; calsrv's namespace has no `/mnt/keys` and cannot mount
-it.  Authsrv returns only `ok`/`deny`/`stale`/`throttled`, never a
-secret or HA1.  The exact service name and transport are an open
-question (§15.4); this is the smallest interface that keeps calsrv out
-of the key database.
+**Smallest addition: `authsrv`.**  A small local 9P service at
+`/mnt/authsrv` exposes one file, `userpasswd`.  It runs as the keyfs
+owner (host owner), like `logind`, mounts the keyfs instance that
+serves that user, reads `/mnt/keys/<user>/secret`
+(`.ref/appl/cmd/auth/logind.b:511`), computes
+`Login->secret(user, password)` and compares with `Login->same`
+(constant-time, `.ref/module/security.m:87`), accepting the old keyfs
+form with `oldsecret`/`secretform`
+(`.ref/module/security.m:64-65`).  Keyfs serves only the user that
+started it (`.ref/appl/cmd/auth/keyfs.b:327-333`), so this is the only
+way for one local service to check all accounts.  `authsrv` returns
+only `ok`/`deny`/`throttled`; it never returns a secret.  It is local
+(no network); calsrv only mounts `/mnt/authsrv`.
 
-**Password clients (phones, desktops).**  They send Basic or Digest
-over HTTPS.  `calsrv` never reads keyfs, never stores a password or a
-per-user key, and never provisions accounts.
-
-- **Basic:** `Authorization: Basic base64(user:password)`.  `calsrv`
-  sends `userpasswd` to authsrv; authsrv computes
-  `Login->secret(user, password)` and compares it with the keyfs secret
-  using `Login->same` (constant-time,
-  `.ref/module/security.m:87`), accepting the old keyfs form with
-  `oldsecret`/`secretform` as `logind` does
-  (`.ref/module/security.m:64-65`).  The password exists only in the
-  request buffer and the local authsrv call; it is not persisted,
-  logged or cached in plaintext.  A missing key, a failed check or an
-  unavailable authsrv is 401/503; there is no fallback.
-- **Digest:** `WWW-Authenticate: Digest realm="limbo-caldav",
-  qop="auth", algorithm=SHA-256, nonce=..., opaque=...`, plus a
-  SHA-256/`MD5` variant and Basic.  `calsrv` parses `username`,
-  `realm`, `nonce`, `nc`, `cnonce`, `qop`, `algorithm`, `uri`,
-  `response`; it checks the realm/URI/method and the nonce/nc replay
-  window, then sends the response to authsrv's `digest` operation.
-  Authsrv retrieves the stored HA1 and verifies; calsrv never sees the
-  password or HA1.  `qop=auth` only; `auth-int` is refused.
-
-**HA1 storage for Digest.**  A Digest HA1 is
-`H(user:realm:password)` for the exact realm `limbo-caldav`.  The keyfs
-secret is PBKDF2, so HA1 cannot be derived from it.  The design extends
-the keyfs user record with an optional CalDAV block:
-
-```
-realm=limbo-caldav
-ha1-sha256=<hex>        # RFC 7616 preferred
-ha1-md5=<hex>           # for clients that require MD5
-secret=<hex sha256 of keyfs secret>   # binds HA1 to this password
-updated=<epoch>
-```
-
-The keyfs file is already AES-256-GCM encrypted
-(`.ref/appl/cmd/auth/keyfs.b:790-860`), so the block is protected like
-the secret.  Keyfs adds a `Qcaldav` qid and a fifth per-user file,
-`/mnt/keys/<user>/caldav`; the pack/unpack record carries the block,
-and an old record without it is Digest-disabled until the password is
-set again.  Authsrv reads that file without the master key.
-`auth/passwd` and `changelogin` write it whenever the password is set
-or changed, because only they have the plaintext long enough to compute
-HA1 (`.ref/appl/cmd/auth/passwd.b`,
-`.ref/appl/cmd/auth/changelogin.b`).  If the secret fingerprint does
-not match, Digest is `stale` and the client falls back to Basic; Basic
-still works.  **A stored HA1 is password-equivalent for that realm**
-and must be protected like a key: never logged, never served to
-calsrv, only read inside authsrv.  If extending keyfs is too invasive,
-the fallback is an encrypted sidecar under the keyfs store; that is an
-open question (§15.4).
-
-**Nonce and replay state (calsrv).**  A nonce is
-`base64(time || HMAC-SHA256(nonce-key, realm || time))`, valid for five
-minutes; an expired nonce is `401` with `stale=true`.  For each
-nonce/user, calsrv keeps the highest accepted `nc` and a small window;
-a repeated or lower `nc` is rejected.  The nonce key is a 0600 file
-(`tls/nonce.key`), rotated on `tls reload`.  `qop=auth` only;
-`algorithm=SHA-256` or `MD5`; `charset=UTF-8`.
+**No plaintext at rest.**  calsrv uses the Basic password only for the
+local authsrv call; it is not written, logged or cached in plaintext.
+`authsrv` reads the existing keyfs secret; it does not store the
+password.  A missing account, a failed check or an unavailable authsrv
+is 401/503; there is no fallback and no local account file.
 
 **Plain HTTP password login is refused**, including on loopback.
 There is no `insecure-auth` flag.  TLS tests use a test P-256
 certificate; the Radicale oracle runs plain HTTP with authentication
 off on its own port, which is not calsrv.
 
-**Plan 9/Inferno clients.**  They do not use HTTP passwords; they use
-their own host auth (factotum/keyfs, `Auth`/Keyring) and authenticated
-Styx (`caldev -l`), or `calsync` over 9P.  Their identity is the
-authenticated id, not an HTTP header.  The 9P key material is
-provisioned through factotum/keyfs and read as a keyfile; this is not
-an HTTP password login.
-
 **Cost and caching.**  Basic pays PBKDF2-HMAC-SHA-384 inside authsrv
 (200,000 iterations, `.ref/module/security.m:62`), so calsrv caches a
 successful `(user, hash(Authorization))` for 10 minutes (bounded, 256
 entries) and the connection's user for its lifetime.  A password
-change bumps an account version that authsrv returns; a cache hit
-checks it, so the old credential stops working immediately.  Digest is
-one HA1 lookup and hash; only nonce/nc state is kept.  Authsrv
-rate-limits failures per source and user with `Login->charge`/`cleared`
-(`.ref/module/security.m:110-115`), with a delay and a cap.  TLS keys,
-certs and the nonce key are files, not keys in the tree; `tls reload`
-re-reads them.
-
-`calsync` outbound credentials are unchanged: a `proto=pass` factotum
-key in the *client's* factotum, read with `Factotum->getuserpasswd`,
-sent as Basic or Digest over TLS.  That is a client key, not a server
-account or a calsrv key.
+change bumps an account version returned by authsrv; a cache hit
+checks it, so the old credential stops working.  Failures are
+rate-limited per source and user with `Login->charge`/`cleared`
+(`.ref/module/security.m:110-115`), with a delay and a cap.  TLS
+keys/certs are files, not keys in the tree; `tls reload` re-reads them.
 
 ### 6.8 Limits and errors
 
@@ -1181,8 +1129,8 @@ and attributes.
 
 ### 8.9 `authhttp.m`
 
-HTTP Basic/Digest verification through the local authsrv.  Isolated so
-both the server and tests use one verifier.
+HTTP Basic verification through the local authsrv.  Isolated so both
+the server and tests use one verifier.
 
 ```limbo
 Authhttp: module
@@ -1193,18 +1141,17 @@ Authhttp: module
 
 	init:	fn(authsrvaddr: string): string;
 	# header is the Authorization value
-	authorize: fn(header, method, uri: string): Result;
-	# Digest SHA-256, Digest MD5, Basic
-	challenge: fn(): list of (string, string);
+	authorize: fn(header: string): Result;
+	# the Basic challenge
+	challenge: fn(): (string, string);
 }
 ```
 
-`authorize` parses Basic or Digest, checks realm/URI/method and the
-nonce/nc replay window, and calls `Authsrv` for `userpasswd` or
-`digest`.  It never reads keyfs and never sees an HA1.  The Basic
-credential is used for the call and not persisted or logged; the
-verified `(user, hash(Authorization))` cache lives here.  A missing
-authsrv or a denied check is an error; there is no fallback.
+`authorize` parses Basic, calls `Authsrv.userpasswd`, and returns the
+user; it never reads keyfs.  The Basic credential is used for the call
+and not persisted or logged; the verified
+`(user, hash(Authorization))` cache lives here.  A missing authsrv or a
+denied check is an error; there is no fallback.
 
 ### 8.10 `styxauth.m`
 
@@ -1260,31 +1207,28 @@ store lock exactly as local ones.
 
 ### 8.12 `authsrv.m` (new, small)
 
-The local check service calsrv uses; the service is the smallest
-addition because `.ref` has no userpass RPC (§6.7).
+The local check service calsrv uses; it is the smallest addition because
+`.ref` has no userpass RPC (§6.7).
 
 ```limbo
 Authsrv: module
 {
 	PATH: con "/dis/lib/authsrv.dis";
 
-	Ok, Deny, Stale, Throttled: con iota;
+	Ok, Deny, Throttled: con iota;
 	Reply: adt { status: int; version: big; why: string; };
 
 	init:	fn(addr: string): string;
 	userpasswd: fn(user: string, password: array of byte): Reply;
-	digest:	fn(user, realm, alg, nonce, nc, cnonce, qop,
-		   method, uri, response: string): Reply;
 }
 ```
 
 `userpasswd` computes `Login->secret(user, password)` and compares with
-the keyfs secret via `Login->same`; `digest` looks up the HA1 for
-`realm`/`alg` and verifies the RFC 7616 response.  Both run inside the
-auth server; neither returns a secret or HA1.  The service runs as the
-keyfs owner (host owner), like `logind`, so keyfs serves it all
-accounts (`.ref/appl/cmd/auth/keyfs.b:327-333`); calsrv never mounts
-keyfs.  It is local (9P, no network) and rate-limits with
+the existing keyfs secret via `Login->same`.  It returns no secret.
+The service runs as the keyfs owner (host owner), like `logind`, so
+keyfs serves it all accounts
+(`.ref/appl/cmd/auth/keyfs.b:327-333`); calsrv never mounts keyfs.  It
+is local (`/mnt/authsrv`, 9P, no network) and rate-limits with
 `Login->charge`/`cleared`.
 
 ---
@@ -1347,13 +1291,11 @@ All cited paths are under `.ref/`.
    entity decoding to one byte (`.ref/appl/lib/xml.b:592-601`).  Fill:
    `xmlutil.m`/`.b` (§8.8).
 
-6. **HTTP auth and HA1.**  Client-side `webclient` has no
-   `Authorization` handling.  `.ref` has no `auth_userpasswd` RPC (see
-   §6.7): `logind` is a signer, `keysrv` only changes secrets, and
-   keyfs has no check operation or HA1 field.  Fill: the small
-   `authsrv` check service (§8.12) plus the encrypted CalDAV HA1 block
-   in the keyfs user record, written by `auth/passwd`/`changelogin`;
-   calsrv uses only `authhttp`/`authsrv`.
+6. **HTTP auth.**  Client-side `webclient` has no `Authorization`
+   handling.  `.ref` has no `auth_userpasswd` RPC (see §6.7): `logind`
+   is a signer, `keysrv` only changes secrets, and keyfs has no check
+   operation and is not changed.  Fill: the small `authsrv` check
+   service (§8.12); calsrv uses only `authhttp`/`authsrv`.
 
 7. **No rename-over-existing.**  `Sys` has no call that renames over a
    target (`.ref/module/sys.m:127-163`); `mv` removes then `wstat`s
@@ -1593,7 +1535,7 @@ preserves everything else; `DTSTART` forms keep their text.
   `OPTIONS *`.
 - Slow client killed by the watchdog; per-source cap; total cap.
 - TLS handshake with a test P-256 cert; ALPN `http/1.1`; bad cert
-  refused at startup; Basic and Digest (SHA-256 and MD5) over TLS
+  refused at startup; Basic over TLS
   verified by authsrv/keyfs; plain-HTTP password login refused.
 
 ### 13.5 CalDAV protocol (our client vs our server)
@@ -1610,13 +1552,11 @@ preserves everything else; `DTSTART` forms keep their text.
 - `PUT`/`DELETE`: create/replace, `If-None-Match`, `If-Match`, 412,
   409 UID mismatch, 415 type, 413 size; ETag changes on bytes.
 - `MKCALENDAR` create/duplicate/parent; delete collection; ctag moves.
-- Auth: Basic and Digest over TLS (Digest SHA-256 and MD5) verified
-  by authsrv/keyfs; wrong password refused; authsrv down refused; a
-  replayed nonce or `nc` is rejected; plain-HTTP password login
-  refused; no calsrv users file, no per-user factotum keys.
-- Password change: HA1 is rewritten, an old Digest response is
-  refused, Basic with the new password works, and a stale HA1 (secret
-  fingerprint mismatch) disables Digest, not Basic.
+- Auth: Basic over TLS verified by authsrv/keyfs; wrong password
+  refused; authsrv down refused; plain-HTTP password login refused;
+  no calsrv users file, no per-user factotum keys.
+- Password change: the new Basic credential works; the cache is
+  invalidated by authsrv's account version (no HA1 or Digest state).
 - Client quirks: representative DAVx5/Thunderbird/Apple request traces
   from fixtures (recorded later) pass unchanged.
 
@@ -1687,10 +1627,10 @@ failure (`.ref/appl/cmd/limbtest.b:200-260`).  A harmless
 `fs: fsqid: top-bit dev` line is printed by emu.  No host root is
 bound; no path outside this repository is read.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
-test root, create the `test` account with `auth/passwd` so keyfs gets
-both the secret and the CalDAV HA1, and point calsrv at
-`/mnt/authsrv`.  No `proto=pass` server key and no users file are
-seeded; factotum is only for `calsync` outbound client keys.
+test root, create the `test` account with `auth/passwd`, and point
+calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`
+server key and no users file are seeded; factotum is only for
+`calsync` outbound client keys.
 
 On `disvm`: install `/dis/lib/*.dis`, `/dis/*.dis`, `/module/*.m`,
 `/lib/tzdata` into the disvm root; fixtures under `/lib/testdata`;
@@ -1714,10 +1654,9 @@ root.  All traffic is loopback.
   mounts with `Auth->client`.  A wrong key fails the mount; a
   client-supplied `Tattach.uname` cannot impersonate another user;
   the authenticated id is what the store sees.
-- **HTTP password client:** A's `calsrv` accepts Basic and Digest
-  (SHA-256, MD5) over TLS, checked by authsrv/keyfs; the right password
-  works, a wrong one is 401, a replayed nonce/nc is rejected, and the
-  same request over plain HTTP is refused.
+- **HTTP password client:** A's `calsrv` accepts Basic over TLS,
+  checked by authsrv/keyfs; the right password works, a wrong one is
+  401, and the same request over plain HTTP is refused.
 - **Writes from both sides:** A writes object X locally; B writes
   object Y through the mount; both appear in A's and B's views, with
   increasing `seq` and matching ETags after reload.
@@ -1833,7 +1772,7 @@ encoder respects it.
 | tzdata | Full IANA set shipped; source is an input not in `.ref`; size recorded at generation. |
 | UID filenames | Percent-encoded, with a SHA-256 fallback over `NAMEMAX`. |
 | Radicale | Run from `.ref/radicale` with `PYTHONPATH`; loopback oracle only, never a dependency. |
-| Credentials | Basic and Digest (SHA-256 preferred, MD5 for clients) over TLS, verified by the auth server/keyfs; HA1 protected like a key; no calsrv users file, no per-user server keys, no plaintext at rest. |
+| Credentials | Basic over TLS, verified by the auth server/keyfs; no calsrv users file, no per-user server keys, no plaintext at rest. |
 
 ### 15.2 Decisions added for the server-first stack
 
@@ -1844,7 +1783,7 @@ encoder respects it.
 | 3 | **One store, one API, one lock.**  `calsrv`, `caldev` (local and network) and `calsync` all write through `Caldev`; objects are immutable, `index.log` is append-only, `seq` is global. |
 | 4 | **Auth uses system accounts, not per-user server keys.**  Password clients are checked by the auth server/keyfs (the `auth_userpasswd` role); calsrv stores no password, key or per-user secret.  `.ref` has no userpass RPC, so the small `authsrv` service is added. |
 | 5 | **No calsrv users file and no fallback.**  A missing account, authsrv failure or keyfs error is 401/503; there is no local file, no per-user `proto=pass` server key, and no bypass. |
-| 6 | **Basic and Digest over TLS.**  Digest SHA-256 is preferred (RFC 7616), MD5 for clients that need it; `qop=auth` only; nonce expiry and `nc` replay protection.  HA1 is stored per user/realm in keyfs (written by `auth/passwd`/`changelogin`), is password-equivalent for that realm, and is protected like a key.  Plain-HTTP password login is refused, including loopback. |
+| 6 | **Basic over TLS only.**  Digest, HA1, nonce and `nc` state are dropped; keyfs is unchanged and stores no duplicate credential.  Plain-HTTP password login is refused, including loopback. |
 | 7 | **9P is a first-class transport.**  `caldev -l` exports the same tree over Inferno-authenticated Styx (`Auth->server`, Keyring certificates, `setid` when hostowner); a remote Inferno/Plan 9 mounts it and reads/writes with the same validation, store lock and log.  `Tattach.uname` is ignored in favour of the authenticated id. |
 | 8 | **9P conditional writes use `<uid>.lock` + `<uid>.etag`.**  Plain 9P writes are last-writer-wins; `calsync` and conditional editors take the lock, re-read the ETag, and write only on a match.  The store lock still serializes every commit. |
 | 9 | **`calsync` has HTTP and 9P transports.**  Import defaults one-way; federation is opt-in; a 9P conflict is the same as an HTTP 412.  The outbox exists only for federation pushes, not for local writes. |
@@ -1859,21 +1798,13 @@ Real-client certification results, RFC 6638 scheduling, WebDAV
 locking (class 2), and HTTP/2.  Each has a named workaround
 (fixtures, no scheduling props, class 1, TLS 1.3 reverse proxy).
 
-### 15.4 Open questions for Scott
+### 15.4 Open questions
 
-1. **Authsrv userpass/digest RPC.**  `.ref` has no `auth_userpasswd`
-   equivalent; the design adds a small local `authsrv` service (§8.12).
-   Confirm the service name, transport (9P file vs module call) and
-   whether it belongs in `logind`, `keysrv` or a new command.
-2. **HA1 storage.**  The design extends the keyfs user record with the
-   CalDAV HA1 block (encrypted with the keyfs file).  Confirm that a
-   keyfs format extension is acceptable, or choose an encrypted
-   sidecar under the keyfs store.
-3. **Mandatory 9P conditional writes.**  `<uid>.lock` + `<uid>.etag`
-   is cooperative; a plain 9P writer that ignores the lock is still
-   serialized but can overwrite.  Should the store reject a write
-   without the lock (making every editor take it), or keep plain
-   writes last-writer-wins for local editors?
-
-The items above are the only open questions; the rest of §15 is
-settled.
+None.  The one item left from review, the authsrv name and transport,
+is decided here: a local 9P service at `/mnt/authsrv` with one
+`userpasswd` file, implemented as `appl/cmd/auth/authsrv.b` with the
+client module `module/authsrv.m`.  It runs as the keyfs owner, reads
+the existing keyfs secret, and never returns it.  The 9P conditional
+write policy is also decided: plain 9P writes are last-writer-wins;
+`calsync` and conditional editors use `<uid>.lock` + `<uid>.etag`, and
+the store does not reject a plain write.
