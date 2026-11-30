@@ -1,0 +1,251 @@
+implement StoreTest;
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "testing.m";
+	testing: Testing;
+	T: import testing;
+
+include "keyring.m";
+	keyring: Keyring;
+
+
+include "caldev.m";
+	caldev: Caldev;
+	Store, Entry, Change, Meta: import caldev;
+
+StoreTest: module {
+	init: fn(ctxt: ref Draw->Context, args: list of string);
+};
+
+stderr: ref Sys->FD;
+root := "/tmp/caldev-store";
+
+ics(uid: string): array of byte
+{
+	return array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:"+uid+"\r\nDTSTART:20260101T090000Z\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n");
+}
+
+hex(d: array of byte): string
+{
+	h := "0123456789abcdef";
+	s := "";
+	for(i := 0; i < len d; i++)
+		s += h[(int d[i] >> 4) & 15:][0:1] + h[int d[i] & 15:][0:1];
+	return s;
+}
+
+etag(data: array of byte): string
+{
+	d := array[Keyring->SHA256dlen] of byte;
+	keyring->sha256(data, len data, d, nil);
+	return "\"" + hex(d) + "\"";
+}
+
+eq(a, b: array of byte): int
+{
+	if(a == nil || b == nil)
+		return a == b;
+	if(len a != len b)
+		return 0;
+	for(i := 0; i < len a; i++)
+		if(a[i] != b[i])
+			return 0;
+	return 1;
+}
+
+writepath(path: string, data: array of byte)
+{
+	fd := sys->create(path, Sys->OWRITE|Sys->OTRUNC, 8r666);
+	if(fd == nil)
+		return;
+	sys->write(fd, data, len data);
+	fd = nil;
+}
+
+appendpath(path: string, data: array of byte)
+{
+	fd := sys->open(path, Sys->OWRITE);
+	if(fd == nil)
+		return;
+	sys->seek(fd, big 0, Sys->SEEKEND);
+	sys->write(fd, data, len data);
+	fd = nil;
+}
+
+epoch(): string
+{
+	fd := sys->open("/dev/time", Sys->OREAD);
+	if(fd == nil)
+		return "0";
+	buf := array[64] of byte;
+	n := sys->read(fd, buf, len buf);
+	s := string buf[0:n];
+	for(i := 0; i < len s; i++)
+		if(s[i] < '0' || s[i] > '9')
+			return s[0:i];
+	return s;
+}
+
+init(nil: ref Draw->Context, nil: list of string)
+{
+	sys = load Sys Sys->PATH;
+	root = "/tmp/caldev-store-" + epoch();
+	stderr = sys->fildes(2);
+	testing = load Testing Testing->PATH;
+	if(testing == nil)
+		raise "fail:load";
+	testing->init();
+	keyring = load Keyring Keyring->PATH;
+	if(keyring == nil)
+		raise "fail:keyring";
+	caldev = load Caldev Caldev->PATH;
+	if(caldev == nil)
+		raise "fail:load";
+
+	t := testing->newT("caldev store");
+
+	# fresh root
+	sys->remove(root + "/index.log");
+	sys->remove(root + "/lock");
+	st: ref Store;
+	err: string;
+	(st, err) = caldev->initstore(root);
+	t.assert(err == nil, "open: "+err);
+	if(st == nil){
+		finish(t);
+		return;
+	}
+
+	e: ref Entry;
+	(e, err) = caldev->write(st, "cal", "u1", ics("u1"));
+	t.assert(err == nil, "write u1: "+err);
+	if(e != nil){
+		t.asserteq(int e.seq, 1, "first seq");
+		t.assertseq(e.etag, etag(ics("u1")), "etag is sha256");
+	}
+	t.asserteq(int caldev->head(st), 1, "head 1");
+
+	data: array of byte;
+	(data, err) = caldev->read(st, "cal", "u1");
+	t.assert(err == nil, "read u1: "+err);
+	t.assert(eq(data, ics("u1")), "read round trip");
+
+	(e, err) = caldev->lookup(st, "cal", "u1");
+	t.assert(err == nil && e != nil, "lookup u1");
+	if(e != nil)
+		t.asserteq(int e.seq, 1, "lookup seq");
+
+	(e, err) = caldev->write(st, "cal", "u2", ics("u2"));
+	t.assert(err == nil, "write u2: "+err);
+	if(e != nil)
+		t.asserteq(int e.seq, 2, "second seq");
+
+	ents: array of ref Entry;
+	(ents, err) = caldev->ls(st, "cal");
+	t.assert(err == nil, "list: "+err);
+	t.asserteq(len ents, 2, "list count");
+
+	# changes after 1: put u2 only
+	ch: array of ref Change;
+	(ch, err) = caldev->changes(st, "cal", big 1);
+	t.assert(err == nil, "changes: "+err);
+	t.asserteq(len ch, 1, "changes after 1");
+	if(len ch == 1){
+		t.assertseq(ch[0].uid, "u2", "change uid");
+		t.asserteq(ch[0].deleted, 0, "change not deleted");
+	}
+
+	# remove u1
+	seq: big;
+	(seq, err) = caldev->remove(st, "cal", "u1");
+	t.assert(err == nil, "remove: "+err);
+	t.asserteq(int seq, 3, "remove seq");
+	(e, err) = caldev->lookup(st, "cal", "u1");
+	t.assert(e == nil && err != nil, "removed lookup");
+	(ch, err) = caldev->changes(st, "cal", big 1);
+	t.asserteq(len ch, 2, "put and del changes");
+	if(len ch == 2)
+		t.asserteq(ch[1].deleted, 1, "delete change flag");
+
+	# meta advances head but changes has no href
+	err = caldev->setmeta(st, "cal", ref Meta("Family", "desc", "#fff", "1", "UTC", "VEVENT"::nil));
+	t.assert(err == nil, "setmeta: "+err);
+	t.asserteq(int caldev->head(st), 4, "meta seq");
+	m: ref Meta;
+	(m, err) = caldev->meta(st, "cal");
+	t.assert(err == nil && m != nil, "getmeta: "+err);
+	if(m != nil)
+		t.assertseq(m.displayname, "Family", "meta displayname");
+	(ch, err) = caldev->changes(st, "cal", big 3);
+	t.asserteq(len ch, 0, "meta not an href change");
+
+	# UID mismatch and oversize
+	(e, err) = caldev->write(st, "cal", "wrong", ics("u9"));
+	t.assert(e == nil && err != nil, "uid mismatch refused");
+	huge := array[10*1024*1024 + 1] of byte;
+	(e, err) = caldev->write(st, "cal", "u9", huge);
+	t.assert(e == nil && err != nil, "oversize refused");
+
+	# orphan object file (no log record) is ignored
+	sys->create(root + "/objects/cal/orphan", Sys->OREAD, 8r777|Sys->DMDIR);
+	writepath(root + "/objects/cal/orphan/99.ics", ics("orphan"));
+	caldev->reload(st);
+	(e, err) = caldev->lookup(st, "cal", "orphan");
+	t.assert(e == nil && err != nil, "orphan ignored");
+	(ents, err) = caldev->ls(st, "cal");
+	for(i := 0; i < len ents; i++)
+		t.assertseq(ents[i].uid, "u2", "only u2 live");
+
+	# torn final log record is ignored
+	appendpath(root + "/index.log", array of byte "put cal torn 99 0 dead");
+	caldev->reload(st);
+	e = nil;
+	(e, err) = caldev->lookup(st, "cal", "torn");
+	t.assert(e == nil && err != nil, "torn record ignored");
+	t.asserteq(int caldev->head(st), 4, "torn seq ignored");
+
+	# stale lock is broken
+	writepath(root + "/lock", array of byte "0 0 0\n");
+	(e, err) = caldev->write(st, "cal", "u3", ics("u3"));
+	t.assert(err == nil, "stale lock broken: "+err);
+	if(e != nil)
+		t.asserteq(int e.seq, 5, "stale lock seq");
+
+	# two writers serialise
+	c := chan of (int, string);
+	ra: int; ea: string; rb: int; eb: string;
+	spawn writer(st, "a", c);
+	spawn writer(st, "b", c);
+	(ra, ea) = <-c;
+	(rb, eb) = <-c;
+	t.assert(ea == nil && eb == nil, "concurrent writes");
+	t.assert(ra != rb, "concurrent seqs differ");
+	t.asserteq(int caldev->head(st), 7, "concurrent head");
+
+	finish(t);
+}
+
+writer(st: ref Store, uid: string, c: chan of (int, string))
+{
+	(e, err) := caldev->write(st, "cal", uid, ics(uid));
+	if(e == nil)
+		c <-= (0, err);
+	else
+		c <-= (int e.seq, err);
+}
+
+finish(t: ref Testing->T)
+{
+	if(testing->done(t)){
+		testing->summary(1, 0, 0);
+		return;
+	}
+	testing->summary(1, 1, 0);
+	raise "fail:store tests failed";
+}

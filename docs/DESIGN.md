@@ -959,15 +959,15 @@ Caldev: module
 	Entry: adt {
 		collection, uid, etag: string;
 		seq, mtime:	big;
-		len:	int;
+		size:	int;
 	};
 	Change: adt { collection, uid, etag: string; seq, mtime: big; deleted: int; };
 
-	open:		fn(root: string): (ref Store, string);
+	initstore:	fn(root: string): (ref Store, string);
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;
 	lookup:	fn(s: ref Store, coll, uid: string): (ref Entry, string);
-	list:		fn(s: ref Store, coll: string): (array of ref Entry, string);
+	ls:		fn(s: ref Store, coll: string): (array of ref Entry, string);
 	changes:	fn(s: ref Store, coll: string, seq: big): (array of ref Change, string);
 	read:		fn(s: ref Store, coll, uid: string): (array of byte, string);
 	write:		fn(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string);
@@ -981,12 +981,14 @@ Caldev: module
 	day:	fn(s: ref Store, date: string): array of byte;
 	status:	fn(s: ref Store): string;
 	dayjson:fn(s: ref Store, date: string): array of byte;
-	range:	fn(s: ref Store, from, to: string): array of byte;
+	range:	fn(s: ref Store, from, t1: string): array of byte;
 	taskindex: fn(s: ref Store): array of byte;
 }
 ```
 
-`write` takes the lock, assigns `seq`, writes the immutable object,
+`len`, `list` and `open` are Limbo keywords, so the interface uses
+`size`, `ls` and `initstore`.  `write` takes the lock, assigns `seq`,
+writes the immutable object,
 appends the log, returns the new entry.  It refuses an object over
 10 MiB or a UID that does not match the filename; callers add their
 own protocol checks.  `remove` appends a `del`.  `setmeta` appends a
