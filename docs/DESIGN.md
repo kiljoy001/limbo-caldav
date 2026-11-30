@@ -270,10 +270,15 @@ Writer protocol:
 1. Create `store/lock` with `OEXCL`, write `pid time`; on `EEXIST`,
    read the owner.  A lock older than 10 minutes is taken over by a
    waiter that first wins `store/lock.break` with `OEXCL`: only that
-   waiter re-checks the lock, removes a still-stale one, and removes
-   the break file.  A fresh lock is never removed by a waiter that
-   merely observed an older one.  Other waiters back off (10 ms, 20,
-   40, ... up to 1 s) to a 30 s deadline, then return `busy`.
+   waiter re-reads the lock and compares its `pid time` with the
+   content it checked; only if they are equal is the lock removed.
+   A fresh lock is never removed by a waiter that merely observed an
+   older one.  A residual window remains between that final read and
+   `remove` (Inferno has no compare-and-unlink); it is accepted because
+   the break file excludes other breakers, and a new owner that wins
+   that window is simply the next lock holder.  Other waiters back off
+   (10 ms, 20, 40, ... up to 1 s) to a 30 s deadline, then return
+   `busy`.
 2. Re-read the last log record (or the in-memory tail), validate the
    object (iCalendar, UID, size), choose `seq = last + 1`.
 3. Write the immutable object file, `fwstat(fd, nulldir)` to flush

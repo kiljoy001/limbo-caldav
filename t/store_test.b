@@ -320,6 +320,58 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(err == nil && data != nil, "second store read");
 	}
 
+	# GC: keep live, drop superseded older than grace, leave log/head alone.
+	gs: ref Store;
+	(gs, err) = caldev->initstore(root + "-gc");
+	t.assert(gs != nil && err == nil, "gc store open");
+	if(gs != nil){
+		(e, err) = caldev->write(gs, "cal", "g1", ics("g1"));
+		t.asserteq(int e.seq, 1, "gc seq1");
+		(e, err) = caldev->write(gs, "cal", "g1", ics("g1"));
+		t.asserteq(int e.seq, 2, "gc seq2");
+		(e, err) = caldev->write(gs, "cal", "g2", ics("g2"));
+		t.asserteq(int e.seq, 3, "gc seq3");
+		(seq, err) = caldev->remove(gs, "cal", "g2");
+		t.asserteq(int seq, 4, "gc del seq");
+		groot := root + "-gc";
+		base := groot + "/objects/cal/";
+		# superseded g1 seq1 and deleted g2 seq3 are old; live g1 seq2 is old
+		old := epochint() - 7200;
+		d := sys->nulldir;
+		d.mtime = old;
+		sys->wstat(base + "g1/1.ics", d);
+		sys->wstat(base + "g1/2.ics", d);
+		sys->wstat(base + "g2/3.ics", d);
+		h0 := caldev->head(gs);
+		err = caldev->gc(gs, big 3600);
+		t.assert(err == nil, "gc: "+err);
+		t.asserteq(int caldev->head(gs), int h0, "gc keeps head");
+		(ok, nil) := sys->stat(base + "g1/1.ics");
+		t.assert(ok < 0, "gc drops superseded");
+		(ok, nil) = sys->stat(base + "g1/2.ics");
+		t.assert(ok >= 0, "gc keeps live even if old");
+		(ok, nil) = sys->stat(base + "g2/3.ics");
+		t.assert(ok < 0, "gc drops deleted");
+		(data, err) = caldev->read(gs, "cal", "g1");
+		t.assert(err == nil && eq(data, ics("g1")), "gc leaves live readable");
+		# a fresh lock blocks gc until released; nothing is touched meanwhile
+		(e, err) = caldev->write(gs, "cal", "g1", ics("g1"));
+		t.assert(err == nil, "gc write third");
+		d.mtime = old;
+		sys->wstat(base + "g1/2.ics", d);
+		writepath(groot + "/lock", array of byte ("0 " + epoch() + "\n"));
+		gcch := chan of string;
+		spawn gcthread(gs, gcch);
+		sys->sleep(200);
+		(ok, nil) = sys->stat(base + "g1/2.ics");
+		t.assert(ok >= 0, "gc waits for live lock");
+		sys->remove(groot + "/lock");
+		gerr := <-gcch;
+		t.assert(gerr == nil, "gc after lock: "+gerr);
+		(ok, nil) = sys->stat(base + "g1/2.ics");
+		t.assert(ok < 0, "gc runs after lock release");
+	}
+
 	finish(t);
 }
 
@@ -330,6 +382,19 @@ writer(st: ref Store, uid: string, c: chan of (int, string))
 		c <-= (0, err);
 	else
 		c <-= (int e.seq, err);
+}
+
+epochint(): int
+{
+	s := epoch();
+	if(len s > 10)
+		s = s[0:10];
+	return int s;
+}
+
+gcthread(st: ref Store, c: chan of string)
+{
+	c <-= caldev->gc(st, big 3600);
 }
 
 finish(t: ref Testing->T)

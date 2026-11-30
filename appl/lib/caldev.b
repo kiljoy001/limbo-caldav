@@ -420,17 +420,28 @@ lock(st: ref State): string
 			fd = nil;
 			return nil;
 		}
-		if(lockstale(lp)){
-			# Only one waiter may be the breaker.  The break file is
-			# the atomic arbiter; a fresh lock is never removed by a
-			# waiter that merely observed the old one.
+		(data, rerr) := readfile(lp);
+		stale := 0;
+		if(rerr == nil){
+			f := split(string data, " ");
+			if(len f >= 2 && now() - big f[1] > big LockStale)
+				stale = 1;
+		}else{
+			(ok, d) := sys->stat(lp);
+			if(ok >= 0 && now() - big d.mtime > big LockStale)
+				stale = 1;
+		}
+		if(stale){
+			# Only the waiter that wins the break file may take over.
 			bfd := sys->create(bp, Sys->OWRITE|Sys->OEXCL, 8r600);
 			if(bfd != nil){
 				sys->fprint(bfd, "%d %bd\n", sys->pctl(0, nil), now());
 				sys->fwstat(bfd, sys->nulldir);
 				bfd = nil;
-				# re-check after winning the break
-				if(lockstale(lp))
+				# Remove only if the same stale lock is still there.
+				(nowdata, nerr) := readfile(lp);
+				if(nerr == nil && rerr == nil &&
+				   string nowdata == string data && lockstale(lp))
 					sys->remove(lp);
 				sys->remove(bp);
 				continue;
@@ -653,9 +664,74 @@ compact(s: ref Store): string
 	return "caldev: compact not implemented";
 }
 
+readdirnames(path: string): array of string
+{
+	a: array of string;
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	for(;;){
+		(n, ds) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++)
+			a = addstr(a, ds[i].name);
+	}
+	return a;
+}
+
 gc(s: ref Store, grace: big): string
 {
-	return "caldev: gc not implemented";
+	st := s.st;
+	err: string;
+	err = lock(st);
+	if(err != nil)
+		return err;
+	err = reload(s);
+	if(err != nil){
+		unlock(st);
+		return err;
+	}
+	objroot := st.root + "/objects";
+	colls := readdirnames(objroot);
+	for(ci := 0; ci < len colls; ci++){
+		coll := colls[ci];
+		if(!validname(coll))
+			continue;
+		uids := readdirnames(objroot + "/" + coll);
+		for(ui := 0; ui < len uids; ui++){
+			uid := uids[ui];
+			if(!validname(uid))
+				continue;
+			files := readdirnames(objroot + "/" + coll + "/" + uid);
+			le: ref Entry;
+			lerr: string;
+			(le, lerr) = lookup(s, coll, uid);
+			for(fi := 0; fi < len files; fi++){
+				fname := files[fi];
+				if(len fname < 5 || fname[len fname-4:] != ".ics")
+					continue;
+				seqs := fname[0:len fname-4];
+				digits := 1;
+				for(q := 0; q < len seqs; q++)
+					if(seqs[q] < '0' || seqs[q] > '9')
+						digits = 0;
+				if(!digits)
+					continue;
+				seq: big;
+				seq = big seqs;
+				if(le != nil && le.seq == seq)
+					continue;
+				full := objroot + "/" + coll + "/" + uid + "/" + fname;
+				(ok, d) := sys->stat(full);
+				if(ok < 0 || now() - big d.mtime <= grace)
+					continue;
+				sys->remove(full);
+			}
+		}
+	}
+	unlock(st);
+	return nil;
 }
 
 index(s: ref Store): array of byte
