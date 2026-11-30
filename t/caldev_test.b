@@ -202,6 +202,97 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(data != nil)
 		t.assertseq(string data, "ok\n", "ctl stub");
 
+	# Write path: create, edit and delete through files.
+	newics := ics("u5", "20260118T110000Z", "20260118T120000Z", "New event", "Room");
+	fd := sys->create("/mnt/cal/calendars/local/cal/u5.ics", Sys->OWRITE, 8r666);
+	t.assert(fd != nil, "create object: "+sys->sprint("%r"));
+	if(fd != nil){
+		sys->write(fd, newics, len newics);
+		fd = nil;
+	}
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/u5.ics");
+	t.assert(err == nil && data != nil, "created object read");
+	if(data != nil)
+		t.assertseq(string data, string newics, "created object bytes");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-18");
+	if(data != nil)
+		t.assert(strstr(string data, "11:00  New event  (Room)") >= 0, "created in day view");
+	names = dirnames("/mnt/cal/calendars/local/cal");
+	t.assert(countname(names, "u5.ics") == 1, "created object listed once");
+
+	# A create whose object carries a different UID must not appear.
+	bad := ics("u9", "20260118T140000Z", "20260118T150000Z", "Bad", "");
+	fd = sys->create("/mnt/cal/calendars/local/cal/bad.ics", Sys->OWRITE, 8r666);
+	if(fd != nil){
+		sys->write(fd, bad, len bad);
+		fd = nil;
+	}
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/bad.ics");
+	t.assert(data == nil, "bad uid create rejected");
+	names = dirnames("/mnt/cal/calendars/local/cal");
+	t.assert(!hasname(names, "bad.ics"), "bad uid not listed");
+
+	# Only object files are writable; etags are read-only.
+	fd = sys->open("/mnt/cal/calendars/local/cal/u1.etag", Sys->OWRITE);
+	t.assert(fd == nil, "etag write denied");
+	fd = nil;
+
+	edit := ics("u1", "20260115T090000Z", "20260115T100000Z", "Edited", "Main St");
+	fd = sys->open("/mnt/cal/calendars/local/cal/u1.ics", Sys->OWRITE|Sys->OTRUNC);
+	t.assert(fd != nil, "open edit: "+sys->sprint("%r"));
+	if(fd != nil){
+		sys->write(fd, edit, len edit);
+		fd = nil;
+	}
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/u1.ics");
+	if(data != nil)
+		t.assert(strstr(string data, "SUMMARY:Edited") >= 0, "edited bytes");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
+	if(data != nil)
+		t.assert(strstr(string data, "09:00  Edited  (Main St)") >= 0, "edited view");
+
+	r := sys->remove("/mnt/cal/calendars/local/cal/u3.ics");
+	t.assert(r >= 0, "remove object: "+sys->sprint("%r"));
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/u3.ics");
+	t.assert(data == nil && err != nil, "removed object gone");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
+	if(data != nil)
+		t.assert(strstr(string data, "Pickup") < 0, "removed from day view");
+
+	# ctl: sync queues a request for calsync.
+	fd = sys->open("/mnt/cal/ctl", Sys->OWRITE);
+	t.assert(fd != nil, "open ctl: "+sys->sprint("%r"));
+	if(fd != nil){
+		cmd := array of byte "sync\n";
+		t.assert(sys->write(fd, cmd, len cmd) == len cmd, "ctl sync");
+		fd = nil;
+	}
+	(_, serr) := readpath(root + "/sync/request");
+	t.assert(serr == nil, "sync request queued");
+
+	# ctl: unknown verbs are refused.
+	fd = sys->open("/mnt/cal/ctl", Sys->OWRITE);
+	if(fd != nil){
+		cmd := array of byte "nope\n";
+		t.assert(sys->write(fd, cmd, len cmd) < 0, "unknown ctl refused");
+		fd = nil;
+	}
+
+	# ctl: reload picks up a direct store change.
+	u6 := ics("u6", "20260119T080000Z", "20260119T090000Z", "Reloaded", "");
+	(e, err) = caldev->write(st, "cal", "u6", u6);
+	t.assert(err == nil, "seed u6: "+err);
+	fd = sys->open("/mnt/cal/ctl", Sys->OWRITE);
+	if(fd != nil){
+		cmd := array of byte "reload\n";
+		t.assert(sys->write(fd, cmd, len cmd) == len cmd, "ctl reload");
+		fd = nil;
+	}
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-19");
+	t.assert(err == nil && data != nil, "reload read");
+	if(data != nil)
+		t.assert(strstr(string data, "08:00  Reloaded") >= 0, "reload picked up u6");
+
 	sys->unmount(nil, "/mnt/cal");
 	finish(t);
 }
@@ -227,6 +318,15 @@ addname(a: array of string, s: string): array of string
 	n := array[len a + 1] of string;
 	n[0:] = a;
 	n[len a] = s;
+	return n;
+}
+
+countname(a: array of string, s: string): int
+{
+	n := 0;
+	for(i := 0; i < len a; i++)
+		if(a[i] == s)
+			n++;
 	return n;
 }
 

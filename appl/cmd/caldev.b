@@ -19,7 +19,7 @@ include "styx.m";
 include "styxservers.m";
 	styxservers: Styxservers;
 	Fid, Styxserver, Navigator, Navop: import styxservers;
-	Enotfound, Eperm: import styxservers;
+	Enotfound, Eperm, Ebadarg, Eexists: import styxservers;
 
 include "caldev.m";
 	caldev: Caldev;
@@ -104,6 +104,39 @@ daynum(s: string): int
 	doy := (153*mp + 2)/5 + d - 1;
 	doe := yoe*365 + yoe/4 - yoe/100 + doy;
 	return era*146097 + doe - 719468;
+}
+
+validname(s: string): int
+{
+	if(len s == 0 || len s > 255 || s == "." || s == ".." || s[0] == '.')
+		return 0;
+	for(i := 0; i < len s; i++){
+		c := s[i];
+		if(c == '/' || c == 0 || c < 32 || c == 127)
+			return 0;
+	}
+	return 1;
+}
+
+rebuild()
+{
+	colls = caldev->collections(store);
+	objs = nil;
+	for(i := 0; i < len colls; i++){
+		(es, e) := caldev->ls(store, colls[i]);
+		if(e != nil)
+			continue;
+		for(j := 0; j < len es; j++)
+			objs = appendobj(objs, es[j]);
+	}
+	todos = nil;
+	tuids := caldev->taskuids(store);
+	for(k := 0; k < len tuids; k++)
+		for(j := 0; j < len objs; j++)
+			if(objs[j].uid == tuids[k]){
+				todos = appendobj(todos, objs[j]);
+				break;
+			}
 }
 
 usage()
@@ -254,7 +287,7 @@ navigator(navops: chan of ref Navop)
 			Qcolldir =>
 				ci := qa(n.path);
 				for(i := 0; i < len objs; i++)
-					if(objs[i].collection == colls[ci]){
+					if(objs[i] != nil && objs[i].collection == colls[ci]){
 						ents = appendq(ents, qpath(Qobj, i, 0));
 						ents = appendq(ents, qpath(Qetag, i, 0));
 					}
@@ -354,7 +387,7 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 	Qcolldir =>
 		ci := qa(parent);
 		for(i := 0; i < len objs; i++)
-			if(objs[i].collection == colls[ci]){
+			if(objs[i] != nil && objs[i].collection == colls[ci]){
 				if(name == objs[i].uid + ".ics")
 					return dirgen(qpath(Qobj, i, 0));
 				if(name == objs[i].uid + ".etag")
@@ -370,6 +403,8 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 			return dirgen(qpath(Qtaskdate, d, 0));
 	Qtaskobjdir =>
 		for(i := 0; i < len todos; i++){
+			if(todos[i] == nil)
+				continue;
 			if(name == todos[i].uid + ".ics")
 				return dirgen(qpath(Qtaskobj, i, 0));
 			if(name == todos[i].uid + ".etag")
@@ -399,7 +434,7 @@ dirgen(path: big): (ref Sys->Dir, string)
 	isdir := 0;
 	case t {
 	Qroot => isdir = 1; mode = 8r555;
-	Qctl => name = "ctl";
+	Qctl => name = "ctl"; mode = 8r666;
 	Qstatus => name = "status";
 	Qcalendar => name = "calendar"; isdir = 1; mode = 8r555;
 	Qindex => name = "index";
@@ -410,15 +445,15 @@ dirgen(path: big): (ref Sys->Dir, string)
 		ci := qa(path);
 		if(ci >= len colls)
 			return (nil, Enotfound);
-		name = colls[ci]; isdir = 1; mode = 8r555;
+		name = colls[ci]; isdir = 1; mode = 8r777;
 	Qobj =>
 		i := qa(path);
-		if(i >= len objs)
+		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
-		name = objs[i].uid + ".ics";
+		name = objs[i].uid + ".ics"; mode = 8r666;
 	Qetag =>
 		i := qa(path);
-		if(i >= len objs)
+		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
 		name = objs[i].uid + ".etag";
 	Qtasksdir => name = "tasks"; isdir = 1; mode = 8r555;
@@ -427,12 +462,12 @@ dirgen(path: big): (ref Sys->Dir, string)
 	Qtaskobjdir => name = "objects"; isdir = 1; mode = 8r555;
 	Qtaskobj =>
 		i := qa(path);
-		if(i >= len todos)
+		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
 		name = todos[i].uid + ".ics";
 	Qtasketag =>
 		i := qa(path);
-		if(i >= len todos)
+		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
 		name = todos[i].uid + ".etag";
 	Qdaydir => name = "day"; isdir = 1; mode = 8r555;
@@ -454,6 +489,92 @@ dirgen(path: big): (ref Sys->Dir, string)
 	return (d, nil);
 }
 
+commit(c: ref Fid): string
+{
+	i := qa(c.path);
+	if(i >= len objs || objs[i] == nil)
+		return Enotfound;
+	if(len c.data == 0)
+		return "empty object";
+	(e, err) := caldev->write(store, objs[i].collection, objs[i].uid, c.data);
+	if(err != nil){
+		# A failed create leaves no object behind; drop its listing.
+		(ex, _) := caldev->lookup(store, objs[i].collection, objs[i].uid);
+		if(ex == nil)
+			objs[i] = nil;
+		return err;
+	}
+	objs[i] = e;
+	for(j := 0; j < len todos; j++)
+		if(todos[j] != nil && todos[j].uid == e.uid)
+			todos[j] = e;
+	return nil;
+}
+
+ctlcmd(s: string): string
+{
+	if(len s > 0 && s[len s-1] == '\n')
+		s = s[0:len s-1];
+	f := split(s);
+	if(len f == 0)
+		return "empty command";
+	case f[0] {
+	"reload" =>
+		terr: string;
+		terr = caldev->reload(store);
+		if(terr != nil)
+			return terr;
+		rebuild();
+		return nil;
+	"compact" =>
+		terr: string;
+		terr = caldev->compact(store);
+		if(terr != nil)
+			return terr;
+		rebuild();
+		return nil;
+	"gc" =>
+		grace := big 3600;
+		if(len f > 1)
+			grace = big f[1];
+		terr: string;
+		terr = caldev->gc(store, grace);
+		if(terr != nil)
+			return terr;
+		return nil;
+	"sync" =>
+		# queue a sync request; calsync is external
+		ensuredir(store.root + "/sync");
+		fd := sys->create(store.root + "/sync/request", Sys->OWRITE, 8r666);
+		if(fd == nil)
+			return sys->sprint("%r");
+		fd = nil;
+		return nil;
+	}
+	return "unknown ctl command";
+}
+
+split(s: string): array of string
+{
+	a: array of string;
+	last := 0;
+	for(i := 0; i <= len s; i++)
+		if(i == len s || s[i] == ' ' || s[i] == '\t'){
+			if(i > last)
+				a = appendstr(a, s[last:i]);
+			last = i+1;
+		}
+	return a;
+}
+
+appendstr(a: array of string, s: string): array of string
+{
+	n := array[len a + 1] of string;
+	n[0:] = a;
+	n[len a] = s;
+	return n;
+}
+
 serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 {
 	pidc <-= sys->pctl(0, nil);
@@ -462,6 +583,42 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 		Readerror => return;
 		Attach => srv.attach(gm);
 		Walk => srv.walk(gm);
+		Create =>
+			c := srv.getfid(gm.fid);
+			if(c == nil || qtype(c.path) != Qcolldir){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
+			if((gm.perm & Sys->DMDIR) || !issuffix(gm.name, ".ics")){
+				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
+				continue;
+			}
+			uid := gm.name[0:len gm.name-4];
+			if(!validname(uid)){
+				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
+				continue;
+			}
+			ci := qa(c.path);
+			if(ci >= len colls){
+				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+				continue;
+			}
+			exists := 0;
+			for(i := 0; i < len objs; i++)
+				if(objs[i] != nil && objs[i].collection == colls[ci] && objs[i].uid == uid)
+					exists = 1;
+			if(exists){
+				srv.reply(ref Rmsg.Error(gm.tag, Eexists));
+				continue;
+			}
+			idx := len objs;
+			objs = appendobj(objs, ref Entry(colls[ci], uid, "", big 0, big 0, 0));
+			q := qpath(Qobj, idx, 0);
+			c.path = q;
+			c.qtype = Sys->QTFILE;
+			c.data = array[0] of byte;
+			c.open(Sys->OWRITE, Sys->Qid(q, 0, Sys->QTFILE));
+			srv.reply(ref Rmsg.Create(gm.tag, Sys->Qid(q, 0, Sys->QTFILE), srv.iounit()));
 		Open =>
 			c := srv.getfid(gm.fid);
 			if(c == nil){
@@ -469,13 +626,31 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				continue;
 			}
 			omode := styxservers->openmode(gm.mode);
-			if(omode < 0 || (omode != Sys->OREAD && !(c.qtype & Sys->QTDIR))){
+			if(omode < 0){
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
+			t := qtype(c.path);
+			if(omode != Sys->OREAD && t != Qctl && t != Qobj){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
+			if(t == Qobj && omode != Sys->OREAD)
+				c.data = array[0] of byte;
 			c.open(omode, Sys->Qid(c.path, 0, c.qtype));
 			srv.reply(ref Rmsg.Open(gm.tag, Sys->Qid(c.path, 0, c.qtype), srv.iounit()));
-		Clunk => srv.clunk(gm);
+		Clunk =>
+			c := srv.getfid(gm.fid);
+			if(c != nil && qtype(c.path) == Qobj && (c.mode & 3) != Sys->OREAD){
+				cerr: string;
+				cerr = commit(c);
+				if(cerr != nil){
+					srv.reply(ref Rmsg.Error(gm.tag, cerr));
+					srv.delfid(c);
+					continue;
+				}
+			}
+			srv.clunk(gm);
 		Stat => srv.stat(gm);
 		Read =>
 			(c, err) := srv.canread(gm);
@@ -494,9 +669,56 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 			}
 			srv.reply(styxservers->readbytes(gm, data));
 		Write =>
-			srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+			(c, err) := srv.canwrite(gm);
+			if(c == nil){
+				srv.reply(ref Rmsg.Error(gm.tag, err));
+				continue;
+			}
+			t := qtype(c.path);
+			if(t == Qctl){
+				cerr := ctlcmd(string gm.data);
+				if(cerr != nil){
+					srv.reply(ref Rmsg.Error(gm.tag, cerr));
+					continue;
+				}
+				srv.reply(ref Rmsg.Write(gm.tag, len gm.data));
+				continue;
+			}
+			if(t != Qobj){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
+			if(int gm.offset != len c.data){
+				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
+				continue;
+			}
+			n := array[len c.data + len gm.data] of byte;
+			n[0:] = c.data;
+			n[len c.data:] = gm.data;
+			c.data = n;
+			srv.reply(ref Rmsg.Write(gm.tag, len gm.data));
 		Remove =>
-			srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+			c := srv.getfid(gm.fid);
+			if(c == nil || qtype(c.path) != Qobj){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
+			i := qa(c.path);
+			if(i >= len objs || objs[i] == nil){
+				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+				continue;
+			}
+			(_, rerr) := caldev->remove(store, objs[i].collection, objs[i].uid);
+			if(rerr != nil){
+				srv.reply(ref Rmsg.Error(gm.tag, rerr));
+				continue;
+			}
+			uid := objs[i].uid;
+			objs[i] = nil;
+			for(j := 0; j < len todos; j++)
+				if(todos[j] != nil && todos[j].uid == uid)
+					todos[j] = nil;
+			srv.reply(ref Rmsg.Remove(gm.tag));
 		* => srv.default(gm);
 		}
 	}
@@ -511,7 +733,7 @@ readfile(path: big): array of byte
 	Qindex => return caldev->index(store);
 	Qobj =>
 		i := qa(path);
-		if(i >= len objs)
+		if(i >= len objs || objs[i] == nil)
 			return nil;
 		(data, err) := caldev->read(store, objs[i].collection, objs[i].uid);
 		if(err != nil)
@@ -519,7 +741,7 @@ readfile(path: big): array of byte
 		return data;
 	Qetag =>
 		i := qa(path);
-		if(i >= len objs)
+		if(i >= len objs || objs[i] == nil)
 			return nil;
 		(e, err) := caldev->lookup(store, objs[i].collection, objs[i].uid);
 		if(e == nil)
@@ -535,7 +757,7 @@ readfile(path: big): array of byte
 		return caldev->taskday(store, datestr(qa(path)));
 	Qtaskobj =>
 		i := qa(path);
-		if(i >= len todos)
+		if(i >= len todos || todos[i] == nil)
 			return nil;
 		(data, err) := caldev->read(store, todos[i].collection, todos[i].uid);
 		if(err != nil)
@@ -543,7 +765,7 @@ readfile(path: big): array of byte
 		return data;
 	Qtasketag =>
 		i := qa(path);
-		if(i >= len todos)
+		if(i >= len todos || todos[i] == nil)
 			return nil;
 		(e, err) := caldev->lookup(store, todos[i].collection, todos[i].uid);
 		if(e == nil)

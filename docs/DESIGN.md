@@ -411,15 +411,22 @@ the federation client never does.  Locks live in
 `localcron` runs `calsync` and clears it.  This keeps import/federation
 out of `calsrv` and `caldev`.
 
-`day/` and `range/` are JSON (`module/json.m`, `appl/lib/json.b`), one
-object with `instances`; `days` counts actual local days overlapped.
-The Wada views apply the old dedup; the JSON views keep every
-instance.
+`day/` and `range/` are JSON, one object with `instances`; a
+multi-day event appears on every day it overlaps in `day/<date>`.
+`day/` lists the window's dates and `range/` lists seven-day ranges.
+The Wada views apply the old dedup and keep the start-date-only rule;
+the JSON views keep every overlapped instance.
 
-`ctl` verbs: `status`, `collections`, `reload`, `compact`, `gc`,
-`listen http <addr>`, `listen 9p <addr>`, `key <path>`, `tls reload`,
-`sync [name]`, `debug on|off`.  Accounts are not a ctl concern: they
-are keyfs/authsrv entries.
+The read-only tree serves `calendar/`, `calendars/local/`,
+`day/`, `range/`, `tasks/` and `ctl`.  A write to
+`calendars/local/<collection>/<uid>.ics` is buffered per fid and
+committed on clunk through `Caldev.write`; `Remove` calls
+`Caldev.remove`.  Writes are whole objects, validated by the store; an
+object whose UID does not match its filename is refused on clunk.  Raw
+objects are also served under `tasks/objects/` when they hold a VTODO.
+`ctl` reads `ok` and accepts `reload`, `compact`, `gc [grace]` and
+`sync` (create `sync/request` for calsync); `status`, `collections`,
+`listen`, `key`, `tls reload` remain planned.
 
 ---
 
