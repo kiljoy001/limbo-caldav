@@ -21,6 +21,7 @@ Caldev: module
 	State: adt {
 		root:	string;
 		lastseq:	big;
+		base:	big;
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };

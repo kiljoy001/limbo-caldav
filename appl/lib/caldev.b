@@ -50,7 +50,7 @@ initstore(r: string): (ref Store, string)
 	ensuredir(root);
 	ensuredir(root + "/objects");
 	ensuredir(root + "/collections");
-	st := ref State(root, big 0, nil);
+	st := ref State(root, big 0, big 0, nil);
 	s := ref Store(root, st);
 	return (s, reload(s));
 }
@@ -260,6 +260,44 @@ applymeta(st: ref State, seq: big)
 		st.lastseq = seq;
 }
 
+snapshotpath(st: ref State): string
+{
+	return st.root + "/index.snapshot";
+}
+
+linesof(data: array of byte): array of string
+{
+	s := string data;
+	a: array of string;
+	start := 0;
+	for(i := 0; i < len s; i++)
+		if(s[i] == '\n'){
+			a = addstr(a, s[start:i]);
+			start = i+1;
+		}
+	return a;
+}
+
+readsnapshot(st: ref State): (array of string, big, string)
+{
+	(data, err) := readfile(snapshotpath(st));
+	if(err != nil)
+		return (nil, big 0, nil);
+	base := big 0;
+	a: array of string;
+	lines := linesof(data);
+	for(i := 0; i < len lines; i++){
+		f := split(lines[i], " ");
+		if(len f == 2 && f[0] == "base")
+			base = big f[1];
+		else if(len f == 7 && f[0] == "put")
+			a = addstr(a, lines[i]);
+		else if(len f != 0)
+			return (nil, big 0, "caldev: bad snapshot");
+	}
+	return (a, base, nil);
+}
+
 reload(s: ref Store): string
 {
 	if(s == nil)
@@ -267,24 +305,35 @@ reload(s: ref Store): string
 	st := s.st;
 	st.live = nil;
 	st.lastseq = big 0;
-	lines := loglines(st);
-	for(i := 0; i < len lines; i++){
-		f := split(lines[i], " ");
-		if(len f == 0)
-			continue;
-		case f[0] {
-		"put" =>
-			if(len f != 7)
-				continue;
+	st.base = big 0;
+	(slines, base, serr) := readsnapshot(st);
+	if(serr != nil)
+		return serr;
+	for(i := 0; i < len slines; i++){
+		f := split(slines[i], " ");
+		if(len f == 7)
 			applyput(st, f[1], f[2], big f[3], big f[4], f[5], int f[6]);
+	}
+	st.base = base;
+	st.lastseq = base;
+	lines := loglines(st);
+	for(j := 0; j < len lines; j++){
+		g := split(lines[j], " ");
+		if(len g == 0)
+			continue;
+		case g[0] {
+		"put" =>
+			if(len g != 7 || big g[3] <= st.base)
+				continue;
+			applyput(st, g[1], g[2], big g[3], big g[4], g[5], int g[6]);
 		"del" =>
-			if(len f != 5)
+			if(len g != 5 || big g[3] <= st.base)
 				continue;
-			applydel(st, f[1], f[2], big f[3]);
+			applydel(st, g[1], g[2], big g[3]);
 		"meta" =>
-			if(len f != 4)
+			if(len g != 4 || big g[2] <= st.base)
 				continue;
-			applymeta(st, big f[2]);
+			applymeta(st, big g[2]);
 		}
 	}
 	return nil;
@@ -334,6 +383,8 @@ changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 	st := s.st;
 	if(!validname(coll))
 		return (nil, "caldev: bad collection name");
+	if(seq < st.base)
+		return (nil, "caldev: sync token too old");
 	a: array of ref Change;
 	lines := loglines(st);
 	for(i := 0; i < len lines; i++){
@@ -661,7 +712,43 @@ setmeta(s: ref Store, coll: string, m: ref Meta): string
 
 compact(s: ref Store): string
 {
-	return "caldev: compact not implemented";
+	st := s.st;
+	err: string;
+	err = lock(st);
+	if(err != nil)
+		return err;
+	err = reload(s);
+	if(err != nil){
+		unlock(st);
+		return err;
+	}
+	text := "base " + string st.lastseq + "\n";
+	for(l := st.live; l != nil; l = tl l){
+		e := hd l;
+		et := e.etag;
+		if(len et >= 2 && et[0] == '"' && et[len et-1] == '"')
+			et = et[1:len et-1];
+		text += "put " + e.collection + " " + e.uid + " " + string e.seq +
+			" " + string e.mtime + " " + et + " " + string e.size + "\n";
+	}
+	tmp := snapshotpath(st) + ".tmp";
+	err = writefile(tmp, array of byte text);
+	if(err == nil){
+		sys->remove(snapshotpath(st));
+		d := sys->nulldir;
+		d.name = "index.snapshot";
+		if(sys->wstat(tmp, d) < 0)
+			err = "caldev: install snapshot: "+sys->sprint("%r");
+	}
+	if(err == nil)
+		err = writefile(st.root + "/index.log", array of byte "");
+	if(err != nil){
+		unlock(st);
+		return err;
+	}
+	st.base = st.lastseq;
+	unlock(st);
+	return nil;
 }
 
 readdirnames(path: string): array of string

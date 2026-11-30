@@ -372,6 +372,47 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(ok < 0, "gc runs after lock release");
 	}
 
+	# Compact creates a snapshot and truncates the log; reload replays it.
+	cs: ref Store;
+	(cs, err) = caldev->initstore(root + "-snap");
+	t.assert(cs != nil && err == nil, "snap store open");
+	if(cs != nil){
+		(e, err) = caldev->write(cs, "cal", "s1", ics("s1"));
+		(e, err) = caldev->write(cs, "cal", "s2", ics("s2"));
+		(seq, err) = caldev->remove(cs, "cal", "s1");
+		t.assert(err == nil, "snap setup: "+err);
+		err = caldev->compact(cs);
+		t.assert(err == nil, "compact: "+err);
+		sroot := root + "-snap";
+		(ok2, nil) := sys->stat(sroot + "/index.snapshot");
+		t.assert(ok2 >= 0, "snapshot exists");
+		(ok3, sd) := sys->stat(sroot + "/index.log");
+		t.assert(ok3 >= 0 && sd.length == big 0, "log truncated");
+		t.asserteq(int caldev->head(cs), 3, "compact head");
+		(e, err) = caldev->lookup(cs, "cal", "s1");
+		t.assert(e == nil && err != nil, "compact drops deleted");
+		(data, err) = caldev->read(cs, "cal", "s2");
+		t.assert(err == nil && eq(data, ics("s2")), "compact keeps live");
+		# A pre-snapshot log record left by a crash is skipped.
+		appendpath(sroot + "/index.log", array of byte "put cal stale 1 0 00 1\n");
+		caldev->reload(cs);
+		(e, err) = caldev->lookup(cs, "cal", "stale");
+		t.assert(e == nil && err != nil, "pre-base log skipped");
+		# replay after reload and after a new log record
+		caldev->reload(cs);
+		(data, err) = caldev->read(cs, "cal", "s2");
+		t.assert(err == nil, "snapshot replay read");
+		(e, err) = caldev->write(cs, "cal", "s3", ics("s3"));
+		t.asserteq(int e.seq, 4, "post-compact seq");
+		(ch, err) = caldev->changes(cs, "cal", big 3);
+		t.assert(err == nil && len ch == 1, "post-compact changes");
+		(ch, err) = caldev->changes(cs, "cal", big 1);
+		t.assert(ch == nil && err != nil, "token below snapshot base");
+		caldev->reload(cs);
+		(e, err) = caldev->lookup(cs, "cal", "s3");
+		t.assert(e != nil && err == nil, "snapshot+log replay");
+	}
+
 	finish(t);
 }
 

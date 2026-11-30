@@ -971,6 +971,7 @@ Caldev: module
 	State: adt {
 		root:	string;
 		lastseq:	big;
+		base:	big;		# snapshot base; older tokens are refused
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };
