@@ -11,6 +11,8 @@ include "keyring.m";
 
 include "icalendar.m";
 	ical: Icalendar;
+	Comp, Prop: import ical;
+	DkDate: import ical;
 
 include "caldev.m";
 
@@ -1155,7 +1157,116 @@ range(s: ref Store, from, t1: string): array of byte
 	return array of byte (out + "]}");
 }
 
+ptext(c: ref Comp, name: string): string
+{
+	p := c.get(name);
+	if(p == nil)
+		return "";
+	return p.text();
+}
+
+taskuids(s: ref Store): array of string
+{
+	a: array of string;
+	for(l := s.st.live; l != nil; l = tl l){
+		e := hd l;
+		(data, err) := read(s, e.collection, e.uid);
+		if(err != nil)
+			continue;
+		(cal, perr) := ical->parse(data);
+		if(perr != nil || cal == nil)
+			continue;
+		for(k := cal.root.kids; k != nil; k = tl k)
+			if((hd k).name == "VTODO"){
+				a = addstr(a, e.uid);
+				break;
+			}
+	}
+	return a;
+}
+
+taskstamp(p: ref Prop): string
+{
+	if(p == nil)
+		return "";
+	(st, err) := ical->parse_stamp(p, tz->utc());
+	if(err != nil)
+		return p.value;
+	if(st.kind == DkDate)
+		return string st.y + "-" + pad2(st.mo) + "-" + pad2(st.d);
+	return string st.y + "-" + pad2(st.mo) + "-" + pad2(st.d) + "T" +
+		pad2(st.h) + ":" + pad2(st.mi) + ":" + pad2(st.s) + "Z";
+}
+
+taskday(s: ref Store, date: string): array of byte
+{
+	lines: array of string;
+	for(l := s.st.live; l != nil; l = tl l){
+		e := hd l;
+		(data, err) := read(s, e.collection, e.uid);
+		if(err != nil)
+			continue;
+		(cal, perr) := ical->parse(data);
+		if(perr != nil || cal == nil)
+			continue;
+		for(k := cal.root.kids; k != nil; k = tl k){
+			c := hd k;
+			if(c.name != "VTODO")
+				continue;
+			p := c.get("DUE");
+			if(p == nil)
+				p = c.get("DTSTART");
+			ts := taskstamp(p);
+			if(len ts < 10 || ts[0:10] != date)
+				continue;
+			clock := "Due";
+			if(len ts > 10)
+				clock = ts[11:16];
+			line := clock + "  " + ptext(c, "SUMMARY");
+			st := ptext(c, "STATUS");
+			if(st != "")
+				line += "  [" + st + "]";
+			lines = addstr(lines, line);
+		}
+	}
+	if(len lines == 0)
+		return array of byte "No tasks.\n";
+	return array of byte joinlines(lines);
+}
+
 taskindex(s: ref Store): array of byte
 {
-	return array of byte "schema=tasks\n";
+	lines: array of string;
+	lines = addstr(lines, "schema=tasks");
+	lines = addstr(lines, "");
+	for(l := s.st.live; l != nil; l = tl l){
+		e := hd l;
+		(data, err) := read(s, e.collection, e.uid);
+		if(err != nil)
+			continue;
+		(cal, perr) := ical->parse(data);
+		if(perr != nil || cal == nil)
+			continue;
+		for(k := cal.root.kids; k != nil; k = tl k){
+			c := hd k;
+			if(c.name != "VTODO")
+				continue;
+			p := c.get("DUE");
+			if(p == nil)
+				p = c.get("DTSTART");
+			lines = addstr(lines, "uid=" + e.uid);
+			lines = addstr(lines, "due=" + taskstamp(p));
+			lines = addstr(lines, "status=" + ptext(c, "STATUS"));
+			lines = addstr(lines, "summary=" + ptext(c, "SUMMARY"));
+			pr := c.get("PRIORITY");
+			pv := "";
+			if(pr != nil)
+				pv = pr.value;
+			lines = addstr(lines, "priority=" + pv);
+			lines = addstr(lines, "");
+		}
+	}
+	while(len lines > 0 && lines[len lines-1] == "")
+		lines = lines[0:len lines-1];
+	return array of byte joinlines(lines);
 }

@@ -121,6 +121,13 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(err != nil) raise "fail:seed2:"+err;
 	(e, err) = caldev->write(st, "cal", "u3", u3);
 	if(err != nil) raise "fail:seed3:"+err;
+	vtodo := array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\n"+
+		"UID:t1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DUE:20260120T170000Z\r\nSUMMARY:Return\r\n"+
+		"STATUS:NEEDS-ACTION\r\nPRIORITY:5\r\n"+
+		"END:VTODO\r\nEND:VCALENDAR\r\n");
+	(e, err) = caldev->write(st, "cal", "t1", vtodo);
+	if(err != nil) raise "fail:seedtask:"+err;
 	u4 := allday("u4", "20260120", "20260123", "Conference");
 	(e, err) = caldev->write(st, "cal", "u4", u4);
 	if(err != nil) raise "fail:seed4:"+err;
@@ -175,6 +182,22 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(hasname(names, "2026-01-15"), "day dir enumerates dates");
 	names = dirnames("/mnt/cal/range");
 	t.assert(hasname(names, "2026-01-15-2026-01-21"), "range dir enumerates weeks");
+	(data, err) = readpath("/mnt/cal/tasks/index");
+	if(data != nil){
+		ts := string data;
+		t.assert(strstr(ts, "uid=t1") >= 0, "task index uid");
+		t.assert(strstr(ts, "due=2026-01-20T17:00:00Z") >= 0, "task due");
+		t.assert(strstr(ts, "summary=Return") >= 0, "task summary");
+		t.assert(strstr(ts, "priority=5") >= 0, "task priority");
+	}
+	(data, err) = readpath("/mnt/cal/tasks/2026-01-20");
+	if(data != nil)
+		t.assertseq(string data, "17:00  Return  [NEEDS-ACTION]\n", "task day");
+	(data, err) = readpath("/mnt/cal/tasks/objects/t1.ics");
+	if(data != nil)
+		t.assertseq(string data, string vtodo, "task raw");
+	tnames := dirnames("/mnt/cal/tasks/objects");
+	t.assert(hasname(tnames, "t1.ics"), "task object listed");
 	(data, err) = readpath("/mnt/cal/ctl");
 	if(data != nil)
 		t.assertseq(string data, "ok\n", "ctl stub");

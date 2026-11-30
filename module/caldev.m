@@ -49,4 +49,6 @@ Caldev: module
 	dayjson:fn(s: ref Store, date: string): array of byte;
 	range:	fn(s: ref Store, from, t1: string): array of byte;
 	taskindex: fn(s: ref Store): array of byte;
+	taskday: fn(s: ref Store, date: string): array of byte;
+	taskuids: fn(s: ref Store): array of string;
 };

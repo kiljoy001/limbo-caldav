@@ -33,11 +33,13 @@ stderr: ref Sys->FD;
 store: ref Store;
 colls: array of string;
 objs: array of ref Entry;
+todos: array of ref Entry;
 vers: int;
 
 Qroot, Qctl, Qstatus, Qcalendar, Qindex, Qcalstatus, Qcalendars,
 Quser, Qcolldir, Qobj, Qetag, Qdaydir, Qdayfile, Qdayjson, Qrangedir,
-Qrangefile: con iota;
+Qrangefile, Qtasksdir, Qtaskindex, Qtaskdate, Qtaskobjdir, Qtaskobj,
+Qtasketag: con iota;
 
 qpath(typ, a, b: int): big
 {
@@ -155,6 +157,13 @@ init(nil: ref Draw->Context, args: list of string)
 		for(j := 0; j < len es; j++)
 			objs = appendobj(objs, es[j]);
 	}
+	tuids := caldev->taskuids(store);
+	for(k := 0; k < len tuids; k++)
+		for(j := 0; j < len objs; j++)
+			if(objs[j].uid == tuids[k]){
+				todos = appendobj(todos, objs[j]);
+				break;
+			}
 
 	styx = load Styx Styx->PATH;
 	if(styx == nil)
@@ -229,6 +238,7 @@ navigator(navops: chan of ref Navop)
 				ents = appendq(ents, qpath(Qcalendars,0,0));
 				ents = appendq(ents, qpath(Qdaydir,0,0));
 				ents = appendq(ents, qpath(Qrangedir,0,0));
+				ents = appendq(ents, qpath(Qtasksdir,0,0));
 			Qcalendar =>
 				ents = appendq(ents, qpath(Qindex,0,0));
 				# date entries are generated on demand; list a year
@@ -248,6 +258,17 @@ navigator(navops: chan of ref Navop)
 						ents = appendq(ents, qpath(Qobj, i, 0));
 						ents = appendq(ents, qpath(Qetag, i, 0));
 					}
+			Qtasksdir =>
+				ents = appendq(ents, qpath(Qtaskindex,0,0));
+				ents = appendq(ents, qpath(Qtaskobjdir,0,0));
+				td := daynum(todayof());
+				for(d := td-365; d <= td+365; d++)
+					ents = appendq(ents, qpath(Qtaskdate, d, 0));
+			Qtaskobjdir =>
+				for(i := 0; i < len todos; i++){
+					ents = appendq(ents, qpath(Qtaskobj, i, 0));
+					ents = appendq(ents, qpath(Qtasketag, i, 0));
+				}
 			Qdaydir =>
 				td := daynum(todayof());
 				for(d := td-365; d <= td+365; d++)
@@ -315,6 +336,7 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		"calendars" => return dirgen(qpath(Qcalendars,0,0));
 		"day" => return dirgen(qpath(Qdaydir,0,0));
 		"range" => return dirgen(qpath(Qrangedir,0,0));
+		"tasks" => return dirgen(qpath(Qtasksdir,0,0));
 		}
 	Qcalendar =>
 		if(name == "index")
@@ -338,6 +360,21 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 				if(name == objs[i].uid + ".etag")
 					return dirgen(qpath(Qetag, i, 0));
 			}
+	Qtasksdir =>
+		if(name == "index")
+			return dirgen(qpath(Qtaskindex,0,0));
+		if(name == "objects")
+			return dirgen(qpath(Qtaskobjdir,0,0));
+		d := daynum(name);
+		if(d >= 0)
+			return dirgen(qpath(Qtaskdate, d, 0));
+	Qtaskobjdir =>
+		for(i := 0; i < len todos; i++){
+			if(name == todos[i].uid + ".ics")
+				return dirgen(qpath(Qtaskobj, i, 0));
+			if(name == todos[i].uid + ".etag")
+				return dirgen(qpath(Qtasketag, i, 0));
+		}
 	Qdaydir =>
 		d := daynum(name);
 		if(d >= 0)
@@ -384,6 +421,20 @@ dirgen(path: big): (ref Sys->Dir, string)
 		if(i >= len objs)
 			return (nil, Enotfound);
 		name = objs[i].uid + ".etag";
+	Qtasksdir => name = "tasks"; isdir = 1; mode = 8r555;
+	Qtaskindex => name = "index";
+	Qtaskdate => name = datestr(qa(path));
+	Qtaskobjdir => name = "objects"; isdir = 1; mode = 8r555;
+	Qtaskobj =>
+		i := qa(path);
+		if(i >= len todos)
+			return (nil, Enotfound);
+		name = todos[i].uid + ".ics";
+	Qtasketag =>
+		i := qa(path);
+		if(i >= len todos)
+			return (nil, Enotfound);
+		name = todos[i].uid + ".etag";
 	Qdaydir => name = "day"; isdir = 1; mode = 8r555;
 	Qdayfile or Qdayjson => name = datestr(qa(path));
 	Qrangedir => name = "range"; isdir = 1; mode = 8r555;
@@ -478,6 +529,26 @@ readfile(path: big): array of byte
 		return caldev->day(store, datestr(qa(path)));
 	Qdayjson =>
 		return caldev->dayjson(store, datestr(qa(path)));
+	Qtaskindex =>
+		return caldev->taskindex(store);
+	Qtaskdate =>
+		return caldev->taskday(store, datestr(qa(path)));
+	Qtaskobj =>
+		i := qa(path);
+		if(i >= len todos)
+			return nil;
+		(data, err) := caldev->read(store, todos[i].collection, todos[i].uid);
+		if(err != nil)
+			return nil;
+		return data;
+	Qtasketag =>
+		i := qa(path);
+		if(i >= len todos)
+			return nil;
+		(e, err) := caldev->lookup(store, todos[i].collection, todos[i].uid);
+		if(e == nil)
+			return nil;
+		return array of byte (e.etag + "\n");
 	Qrangefile =>
 		return caldev->range(store, datestr(qa(path)), datestr(qb(path)));
 	}
