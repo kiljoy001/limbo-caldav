@@ -2,64 +2,91 @@
 
 Status: design for review. There is no code yet.
 
-This supersedes the language and Harvey-kernel choices of
-`harvey-dtb-pdma/doc/drivers/caldev-design.md` (read here from
-`.ref/caldev-design.md`).  Its tree, sync loop and test matrix carry
-over.  On Inferno a 9P server is still a user process, but because
-that is how 9P is served, not because of Harvey's kernel-device rules.
-This is Limbo/Dis on any Inferno.
+This is a foundational CalDAV/WebDAV stack for Inferno.  It **replaces**
+any outside CalDAV server or service: the product is a Limbo CalDAV
+server (`calsrv`) over a local store, plus a 9P view (`caldev`) and an
+optional importer/federation client (`calsync`).  Server first.
 
-The one sentence version: **RFC 5545 first, CalDAV second, a 9P tree
-that Wada's tile already knows how to read, and no network I/O in the
-process that serves the tree.**
+Everything cited here is under `.ref/`.  No path outside this
+repository is read by the design.
+
+The one sentence version: **our own CalDAV server over an append-only
+store, the Wada tile tree served from the same store, and no external
+service in the data path.**
 
 ---
 
-## 1. What carries over, and what is superseded
+## 1. Scope, order and what carries over
 
-### Carries over
+### Decisions
 
-- **Protocol order** (`.ref/caldev-design.md:11-31`): iCalendar
-  correctness is the product; CalDAV is transport.  The first
-  milestone serves the tile files from a directory of `.ics` objects
-  with no network at all.
+- **Server + client, server first.**  `calsrv` implements the server
+  side of RFC 4791 (CalDAV), the needed subset of RFC 4918 (WebDAV)
+  and RFC 6578 (`sync-collection`).  The client module (`caldav`)
+  exists for `calsync`, for our own tests, and for federation.
+- **`calsrv` serves the same store `caldev` serves.**  There is one
+  store and one `Caldev` API.  A write through HTTP, 9P or `calsync`
+  goes through the same lock and journal.
+- **`calsync` is not in the serving path.**  It imports from, or
+  federates with, other CalDAV servers and other `caldev` 9P trees.
+  It is optional, separate and can be stopped without affecting
+  `calsrv` or `caldev`.
+- **9P is a first-class transport.**  `caldev -l` exports the same
+  tree over authenticated Styx; another Inferno (or Plan 9) mounts
+  `/mnt/cal` and writes through the same store path.
+- **Auth uses system accounts.**  Password clients are verified by the
+  auth server/keyfs, like Plan 9 `auth_userpasswd`; calsrv stores no
+  password, key or per-user secret.  Plan 9/Inferno clients use their
+  own host auth over authenticated Styx.
+- **Radicale is a test oracle only.**  It is run on `127.0.0.1` to
+  compare responses for the same requests; it is never a runtime
+  dependency and never in the installed tree.
+- **Scheduling (RFC 6638) is out of scope** unless a target client
+  needs it cheaply.  We do not advertise `calendar-auto-schedule`;
+  absence of the scheduling properties disables invitations in clients
+  that support them, without breaking calendars.
+
+### Order of work
+
+1. `tz` + `icalendar` core: parser, serializer, recurrence, zone
+   conversion, conformance tests.  No HTTP, no 9P.
+2. Store + `caldev`: the append-only log, the lock, the Wada tile
+   tree, the day/range views, local 9P write path.
+3. `caldev -l`: authenticated 9P export (`styxauth`/`caldev9p`),
+   two-emu loopback tests, writes from both sides and the concurrent
+   edit conflict.
+4. `calsrv`: HTTP server, WebDAV/CalDAV methods, authsrv/keyfs
+   Basic/Digest auth, ETag/ctag/sync tokens, interop tests.
+5. `calsync`: HTTP and 9P import/federation, after the server and 9P
+   export are stable.
+
+### What carries over from the C design
+
+- **Protocol correctness first** (`.ref/caldev-design.md:11-31`):
+  iCalendar is the product; transport only moves objects.
 - **Identity is the UID, not the date** (`.ref/caldev-design.md:139-141`).
-  A moved event must not look like a delete plus a create.
-- **Derived views are discardable** (`.ref/caldev-design.md:129-137`):
-  expansion is ours, not the server's, so the device works offline and
-  does not depend on server-specific `expand` behaviour.
-- **Sync loop, credentials, error/offline policy** (`.ref/caldev-design.md:143-196`):
-  `getctag` dirty check, RFC 6578 `sync-collection` when a token
-  exists, `calendar-query` + `calendar-multiget` otherwise, `PUT` and
-  `DELETE` with `If-Match`, a `412` reported and never silently
-  merged, a failed sync that never damages the published tree.
-- **Test matrix** (`.ref/caldev-design.md:198-230`): recurrence edge
-  cases, DST, floating vs UTC, unknown-property round trip, Radicale
-  on loopback, offline replay, interrupted sync.
+- **Derived views are discardable** (`.ref/caldev-design.md:129-137`).
+- **A failed sync never damages the published tree**
+  (`.ref/caldev-design.md:180-196`), now applied to `calsync`; the
+  server itself is the authority.
+- **The test matrix** (`.ref/caldev-design.md:198-230`) carries over
+  and is extended with server protocol and concurrency tests.
 
-### Superseded
+### What is superseded
 
 | C design | Here |
 |---|---|
-| `caldev` is C on Harvey libc | Limbo modules and Dis bytecode, no C |
-| a user process because the kernel is for devices | a user process because that is how a 9P server is written in Inferno |
-| "No TLS in the VM" (`:64-67`) | infernode ships a Limbo TLS 1.2/1.3 stack (`module/tls.m`, `appl/lib/crypt/tls.b`) and an HTTP client (`module/webclient.m`, `appl/lib/webclient.b`) |
-| the Dis VM is one thread, so no network in the daemon | still true enough to matter: network work is a separate program (`calsync`), and the 9P server never blocks on it |
-| tests under QEMU on arm64 Harvey | tests under `emu` on this machine, later on `disvm` |
-| Recurrence engine in C | the same engine in Limbo, with `big` epoch seconds |
-
-The C design's objection that "a blocking syscall blocks the only VM"
-is still the reason for the process split in §3.  It is not a reason
-for C: the blocking code lives in a program whose only job is to
-block, and the server is a different program.
+| `caldev` is C on Harvey libc | Limbo modules and Dis bytecode |
+| one user process because the kernel is for devices | `caldev` and `calsrv` are user programs because that is how 9P and HTTP are served in Inferno |
+| "No TLS in the VM" (`.ref/caldev-design.md:64-67`) | Infernode ships Limbo TLS 1.3 (`Tls->server`), used here for HTTPS |
+| a CalDAV client around an external server | our server is the authority; the client is only import/federation |
 
 ---
 
 ## 2. The compatibility contract: Wada's tile files
 
-The real current layout is written by
-`harvey/util/fleet/calendar-sync.py` (read here from
-`.ref/calendar-sync.py`).  It writes, relative to the fleet directory:
+The current layout is written by `.ref/calendar-sync.py`.  It writes,
+relative to the fleet directory:
 
 ```
 calendar/index          schema=calendar; per-day blocks
@@ -67,11 +94,12 @@ calendar/<date>         day details
 calendar.status         one line
 ```
 
-`calendar-sync.py:108-137` is the authority.  The exact shapes:
+`.ref/calendar-sync.py:108-137` is the authority.
 
 ### 2.1 `calendar/index`
 
-Built at `calendar-sync.py:110-120` and written at `:132-134`.
+Built at `.ref/calendar-sync.py:110-120`, written at
+`.ref/calendar-sync.py:132-134`.
 
 ```
 schema=calendar
@@ -86,532 +114,828 @@ status=2 events
 
 ```
 
-- The first line is exactly `schema=calendar`, followed by one blank
-  line.
-- One block per day in the window, in date order, including days with
-  no events.  A block is `date=`, `title=`, `status=`, then a blank
-  line.
+- Exactly `schema=calendar`, then one blank line.
+- One block per day in the window, in date order, including free days:
+  `date=`, `title=`, `status=`, blank line.
 - `status=` is `free`, `1 event`, or `<n> events`
-  (`calendar-sync.py:113-114`).
-- `title=` is Python `strftime("%a %d")`: English three-letter weekday,
-  space, zero-padded day (`calendar-sync.py:117`).
-- The final file is `"\n".join(idx).rstrip() + "\n"`
-  (`calendar-sync.py:132-133`): exactly one trailing newline, no
-  trailing blank line.
-- The window is `today - 365 days` through `today + 365 days`
-  (`calendar-sync.py:26-27`, `:96-100`).  Days outside it are skipped.
+  (`.ref/calendar-sync.py:113-114`).
+- `title=` is `strftime("%a %d")`: English weekday, space, zero-padded
+  day (`.ref/calendar-sync.py:117`).
+- The final file is `"\n".join(idx).rstrip() + "\n"`: one trailing
+  newline, no trailing blank line
+  (`.ref/calendar-sync.py:132-133`).
+- The window is today minus 365 days through today plus 365 days
+  (`.ref/calendar-sync.py:26-27`, `.ref/calendar-sync.py:96-100`).
 
 ### 2.2 `calendar/<date>`
 
-Written at `calendar-sync.py:121-130`.
+Written at `.ref/calendar-sync.py:121-130`.
 
 ```
 09:00  Dentist  (Main St)
 13:30  School pickup
 ```
 
-- One line per occurrence: `HH:MM`, **two spaces**, summary, and
-  `  (location)` if a location is present (`:122-126`).
-- An all-day occurrence uses the literal clock string `All day`
-  (`:80-82`, `:122`).
-- An empty day is exactly `No events.\n` (`:127`).
-- The file ends with a newline when non-empty (`:127`).
-- Times and dates are in the configured local zone
-  (`calendar-sync.py:28-35`, `:74-79`).
-- Occurrences are sorted by `(date, clock, summary, location)` and
-  deduplicated on `(date, clock, summary)` (`:83-92`).  One
-  consequence to preserve: the strings sort bytewise, so `"09:00"`
-  sorts before `"All day"`; timed events appear before all-day events
-  within a day.
+- One line per occurrence: `HH:MM`, two spaces, summary, and
+  `  (location)` when a location exists
+  (`.ref/calendar-sync.py:122-126`).
+- All-day uses the literal clock string `All day`
+  (`.ref/calendar-sync.py:80-82`, `.ref/calendar-sync.py:122`).
+- An empty day is exactly `No events.\n`
+  (`.ref/calendar-sync.py:127`).
+- Non-empty files end with a newline.
+- Times are in the configured display zone
+  (`.ref/calendar-sync.py:28-35`, `.ref/calendar-sync.py:74-79`).
+- Sorted by `(date, clock, summary, location)`, deduplicated on
+  `(date, clock, summary)` (`.ref/calendar-sync.py:83-92`).  `"09:00"`
+  sorts before `"All day"`; timed events precede all-day events.
 
 ### 2.3 `calendar.status`
 
-Written at `calendar-sync.py:135-137`:
+Written at `.ref/calendar-sync.py:135-137`:
 
 ```
 1 year · 364 events
 ```
 
-- Exactly one line, trailing newline.
-- `·` is U+00B7, UTF-8 `c2 b7`, not a hyphen or a bullet.
-- `N` is the number of occurrence rows inside the window, after
-  dedup (`calendar-sync.py:101-106`).
+One line, trailing newline.  `·` is U+00B7, UTF-8 `c2 b7`.  `N` counts
+occurrence rows inside the window after dedup
+(`.ref/calendar-sync.py:101-106`).
 
 ### 2.4 What must not change
 
-- The names `calendar/index`, `calendar/<date>`, `calendar.status`.
-- The formats above, down to two spaces, the blank line between index
-  blocks, the one trailing newline, and `No events.`.
-- The contents of the `calendar/` directory: only `index` and date
-  files.  Raw objects, sync state and generated views go elsewhere.
-  A client that lists `calendar/` must not see `objects/` or
-  `day/` there.
+- The names and formats above, including the two spaces, the blank line
+  between index blocks, the single trailing newline, and `No events.`.
+- `calendar/` contains only `index` and date files.  Raw objects,
+  collections and sync state live elsewhere; a client listing
+  `calendar/` must not see them.
 
 `calendar-sync.py` also skips cancelled events
-(`calendar-sync.py:70-71`) and substitutes `(untitled)` for an empty
-summary (`:72`).  We keep both behaviours in the Wada views.
+(`.ref/calendar-sync.py:70-71`) and substitutes `(untitled)` for an
+empty summary (`.ref/calendar-sync.py:72`).  The Wada views keep both.
 
-Two choices worth stating:
+Two choices, resolved in §15:
 
-- A multi-day event appears on its **start date only** in
-  `calendar/<date>`, matching the old script's one row per occurrence
-  start.  The machine-readable `day/<date>` view includes every day
-  the event overlaps (§4.4).  This keeps the tile output identical to
-  the old script for the same occurrence set; showing a trip on day
-  two would change lines the tile has never seen.
-- `calendar.status` stays a pure event count.  Sync state and
-  "offline" are in `/status` and `/sync/log` (§4.6, §11), not
-  appended to the tile subtitle.  Whether to append is open question 1.
+- A multi-day event appears on its start date only in
+  `calendar/<date>`, matching the old script's one row per occurrence;
+  `day/<date>` includes every overlapped day.
+- `calendar.status` stays the pure event count; offline/conflict state
+  is in `/status`, not appended to the tile subtitle.
 
 ---
 
-## 3. Architecture
+## 3. Architecture: one store, three programs
 
-### 3.1 Two programs, one store
+### 3.1 Programs
 
 ```
-caldev      the 9P server: parses objects, expands recurrences, serves
-            the tree, accepts edits.  No network.  Never blocks on a
-            remote server.
-calsync     a one-shot CalDAV client: reads/writes the same store,
-            talks HTTP/TLS, exits.  Started by `localcron`, by hand, or
-            by the `ctl sync` request.
+calsrv      the HTTP authority.  HTTP/HTTPS listener, WebDAV/CalDAV
+            methods, auth, ETags, ctag, sync tokens.  Writes the store.
+caldev      the 9P server.  Serves the same store locally at -m /mnt/cal
+            and, with -l, exports it on the network over
+            Inferno-authenticated Styx.  Writes the store.
+calsync     optional import/federation client.  Talks CalDAV over HTTP
+            and caldev over 9P; writes the store through the same API.
 ```
 
-Both are Limbo programs sharing `module/caldev.m` for the store and
-view API.  They are separate `.dis` files and separate Inferno
-processes.
+`calsrv` and `caldev` are separate programs: a slow or broken HTTP
+client must not block the 9P tree, and a slow 9P client must not block
+HTTP.  On a single-threaded `disvm` this is the only way to keep both
+responsive; on `emu` it costs nothing.
 
-### 3.2 Why the server does no network I/O
+`caldev` has two modes: a local mount (`-m /mnt/cal`, no network) and
+a network listener (`-l tcp!*!564`, authenticated Styx, §3.4).  The
+same navigator, validation and store write path serve both.
 
-A blocking `read` on a slow TLS connection blocks the Dis VM it runs
-in.  If that VM is also answering 9P reads, the wall calendar freezes.
-The C design says this at `.ref/caldev-design.md:56-63`; it is still
-the operative constraint.
+`calsync` is never started by `calsrv` (Limbo has no fork/exec,
+`.ref/module/sys.m:121-162`); it is run by `localcron` or by hand.
+`caldev ctl sync` writes a request; `localcron` runs `calsync`.
 
-- `caldev` does local file reads, parsing and expansion only.  Its
-  slowest operation is a recurrence expansion, which is bounded
-  (§6.1) and cached.
-- `calsync` may block for as long as it likes.  It stages downloads
-  in `sync/tmp/` and commits at the end (§11).
-- `ctl sync` cannot fork/exec from Limbo (`module/sys.m:127-163` has
-  no fork/exec; the shell runs commands in the same VM), so it writes
-  `sync/request` and returns.  A `localcron` entry runs `calsync`
-  every minute, or a human runs it.  This is open question 3.
+### 3.2 The store is the single source of truth
 
-On an Inferno whose emu has host threads, the split still costs
-nothing and keeps the server's latency independent of the network.
-On a single-threaded `disvm`, it is the only way to keep the tree
-responsive while a sync runs.
+```
+store/
+	index.log               append-only: put/del records, global seq
+	index.snapshot          compacted base: base seq + live entries
+	objects/<collection>/<uid>/<seq>.ics
+	collections/<name>/meta libtab: displayname, components, color, order,
+	                        timezone, owner
+	keys/caldev             server key for authenticated 9P (or -k path)
+	tls/cert.pem
+	tls/key.pem
+	federation/             calsync state, outbox, conflict copies
+	locks/<collection>/<uid>  ephemeral conditional-write locks (OEXCL)
+	config                  listeners, limits, display collections, auth mode
+	lock                    O_EXCL writer lock
+	gc/                     garbage-collection bookkeeping
+```
 
-### 3.3 Namespace and mounting
+**Objects are immutable.**  A write creates
+`objects/<collection>/<uid>/<seq>.ics` with a new global sequence
+number and then appends one record to `index.log`:
 
-`caldev` follows the `llmsrv` pattern (`appl/cmd/llmsrv.b:335-356`):
+```
+put <collection> <uid> <seq> <mtime> <sha256> <len>
+del <collection> <uid> <seq> <mtime>
+meta <collection> <seq> <mtime>
+```
 
-1. `sys->pipe(fds)`;
-2. `Styxserver.new(fds[0], Navigator.new(navops), big Qroot)`;
-3. `sys->mount(fds[1], nil, mountpt, Sys->MREPL|Sys->MCREATE, nil)`.
+The last complete `put`/`del` record for a `(collection, uid)` is the
+live object; a `del` removes it.  A `meta` record advances the
+collection's ctag without changing an object href.  The log is the
+journal and the change history.
+An orphan object file (written but not logged) is ignored and later
+garbage-collected.  A crash after the log append leaves a valid
+object; a crash before it leaves an orphan, never a half object.
 
-It calls `pctl(Sys->FORKFD|Sys->NEWPGRP, nil)`, not `FORKNS`,
-following `llmsrv`.  With the default shared mount table the mount is
-visible to the caller; a caller that wants an isolated namespace
-starts `caldev` after `FORKNS`.  `-m /mnt/cal` is the default.  To
-publish beyond that namespace, run `export /mnt/cal` or use the `#s`
-pattern from `appl/cmd/9win.b:290-317`; the first build does not need
-it.
+This is why there is no `rename` problem: Inferno has no
+rename-over-existing (`.ref/module/sys.m:127-163`; `mv` removes then
+`wstat`s, `.ref/appl/cmd/mv.b:96-100`), and the append-only log does
+not need one.  Small mutable files (`config`, `meta`) use temp +
+`fwstat` + `wstat` and are read whole.
 
-The store lives outside the served tree.  Default
-`/usr/<user>/calendar` (created 0700), overridden with `-r`.  The
-served tree is generated in memory from the store; only `objects/`,
-`tasks/objects/`, `outbox/`, `conflict/`, `rejected/`, `config` and
-`sync/` are backed by files.
+**Sequence and identity.**  `seq` is a global `big` counter,
+monotonically increasing, assigned under the lock.  A collection's
+`ctag` and `sync-token` derive from the highest `seq` that affects it.
+ETags are strong: `"<sha256-hex>"`, computed from the stored bytes.
+
+### 3.3 Concurrency, locking and crash recovery
+
+All writers — `calsrv`, `caldev` (local and network), `calsync` — use
+the `Caldev` store API (§8.3).  None writes `index.log` or `objects/`
+directly.
+
+Writer protocol:
+
+1. Create `store/lock` with `OEXCL`, write `pid seq time` and the
+   operation; on `EEXIST`, read the owner.  A lock older than 10
+   minutes is broken with a log line; otherwise wait with backoff
+   (10 ms, 20, 40, ... up to 1 s) and a 30 s deadline, then return
+   `busy`.
+2. Re-read the last log record (or the in-memory tail), validate the
+   object (iCalendar, UID, size), choose `seq = last + 1`.
+3. Write the immutable object file, `fwstat(fd, nulldir)` to flush
+   (the "wstat changing nothing is a sync" idiom,
+   `.ref/appl/cmd/brick.b:1028`), close.
+4. Append one complete log record (`put`, `del` or `meta`) in a single
+   `write` (records are well under `Sys->ATOMICIO`,
+   `.ref/module/sys.m:74`); `fwstat` the log.
+5. Update the in-memory index, remove `store/lock`.
+
+Readers take no lock.  They read the log tail, or poll its size and
+`mtime`, and serve either the old or the new immutable object; both
+are complete.  A partial final line is ignored until completed; at
+startup a partial line is truncated under the lock.
+
+**Recovery.**  Replay `index.snapshot` then `index.log`; ignore and
+later remove unreferenced `objects/*/*` files.  If the lock file is
+stale, break it and log.  If a logged object file is missing, mark the
+collection `damaged`, return 500 for reads of it, and keep serving the
+rest; the admin can restore from a backup or re-import.
+
+**Compaction.**  Under the lock, write a new `index.snapshot` with the
+live entries and a base `seq`, then truncate `index.log`.  Tokens with
+`seq < base` are no longer resolvable and get `403 valid-sync-token`,
+which makes the client do a full `calendar-query`.  Retain old object
+versions for a grace period (default 30 days) so an interrupted
+client can finish; `gc` removes older versions.
+
+**Tested.**  The concurrency test (§13.3) runs a 9P writer, an HTTP
+writer and a `calsync` writer against the same collection, kills a
+writer between steps 3 and 4, and checks: no lost update, no duplicate
+`seq`, every committed ETag resolves, the sync report contains every
+change exactly once, and `caldev`/`calsrv` agree on the live set after
+reload.
+
+### 3.4 Namespaces and listeners
+
+- `calsrv` calls `sys->announce("tcp!*!5232")` (or the configured
+  address), accepts with `sys->listen` (`.ref/module/sys.m:121,141`),
+  and spawns a handler per connection.  The pattern is the one in
+  `.ref/appl/cmd/listen.b:233-250,366`.
+- `caldev` local mode follows the `llmsrv` mount pattern
+  (`.ref/appl/cmd/llmsrv.b:335-356`): pipe, `Styxserver.new`, mount at
+  `-m /mnt/cal`, `pctl(FORKFD|NEWPGRP)` rather than `FORKNS`.
+- `caldev -l <addr>` is the network 9P export.  It announces (default
+  `tcp!*!564`), accepts, and runs the standard Inferno authentication
+  on the connection before any 9P byte: `Auth->server(algs, key, fd,
+  setid)` with a server key from `-k` (`.ref/module/security.m:123-130`,
+  `.ref/appl/lib/auth.b:83`; keyfiles are made by
+  `.ref/appl/cmd/auth/createsignerkey.b`).  The returned fd is the
+  authenticated, encrypted Styx stream; `Styxserver.new` runs on it.
+  The attach user is the authenticated id (from `/dev/user` after
+  `Auth->server` with `setid=1`), never the client's `Tattach.uname`.
+  `setid=1` requires the host owner; otherwise the listener logs that
+  it serves under the service identity and is read-only for foreign
+  callers (the `listen.b` warning pattern,
+  `.ref/appl/cmd/listen.b:545-560`).  `-A` disables auth only for
+  loopback tests; production uses a keyfile.  Another Inferno or
+  Plan 9 machine mounts the exported tree at `/mnt/cal`.
+- `calsync` runs in its own process and namespace.  For CalDAV it uses
+  `webclient`/`caldav`; for 9P it dials, authenticates with
+  `Auth->client` (`.ref/module/security.m:123-130`,
+  `.ref/appl/lib/auth.b:416`), and mounts the remote caldev tree at
+  `/mnt/caldev/<name>`; it opens the local store by path and takes the
+  same lock.
 
 ---
 
-## 4. The served tree
-
-### 4.1 Layout
+## 4. The served 9P tree
 
 ```
 /mnt/cal/
-	ctl                     read: status; write: commands (see 4.7)
-	status                  one line: ok/offline, counts, last sync
-	config                  read-only libtab view of the config
+	ctl                     read: status; write: server/config/gc verbs
+	status                  one line: serving, collections, last error
+	config                  read-only libtab view
 	calendar/
-		index           Wada tile page (exact format, 2.1)
-		YYYY-MM-DD      Wada day view (exact format, 2.2)
-	calendar.status         Wada tile subtitle (exact format, 2.3)
-	objects/
-		<uid>.ics       raw VEVENT resource, exactly as received
+		index           Wada tile page (2.1)
+		YYYY-MM-DD      Wada day view (2.2)
+	calendar.status         Wada subtitle (2.3)
+	calendars/
+		<user>/
+			<collection>/
+				<uid>.ics       raw object, writable
+				<uid>.etag      read: current ETag
+				<uid>.lock      OEXCL: conditional 9P write/federation
+				.meta           read: displayname/components
 	tasks/
 		index           libtab, schema=tasks
 		YYYY-MM-DD      human task view
-		objects/
-			<uid>.ics   raw VTODO resource
-	day/<YYYY-MM-DD>        JSON: instances overlapping that local day
-	range/<from>-<to>       JSON: instances overlapping [from, to)
-	sync/
-		state           scalar sync state (libtab)
-		log             last N runs, newest first
-		journal         in-progress replace records (recovery only)
-		request         write anything to queue a sync
-		lock            OEXCL lock file
-		tmp/            staging area for an in-progress sync
-		collections/<name>/state
-		collections/<name>/ctag
-		collections/<name>/token
-		etags/<name>/<uid>       one object's href, ETag and hash
-		conflicts/<uid>          base ETag of an unresolved 412
-		objects.rev     bumped after a committed object batch
-	outbox/
-		<uid>.ics   content to PUT (or the deleted body)
-		<uid>.meta  action, base ETag, collection
-	conflict/
-		<uid>.local.ics
-		<uid>.server.ics
-	rejected/
-		<uid>.ics
-		<uid>.why
+	day/<YYYY-MM-DD>        JSON: instances overlapping the day
+	range/<from>-<to>       JSON: instances overlapping the range
+	collections/            read-only mirror of collection metadata
 ```
 
-`objects/` is at the root, not under `calendar/`, for the reason in
-§2.4.  `tasks/objects/` is new, so its shape is ours.
+`calendars/` is the raw store, one file per object, named by the
+percent-encoded UID.  `calendar/` is the Wada view, generated from the
+configured display collections; it contains only `index` and date
+files.  A family calendar is one collection or a configured union of
+collections for the display set.
 
-In the tree, `<uid>` is a filename-safe encoding of the raw UID:
-bytes outside `[A-Za-z0-9@._-]` and `%` itself become `%XX`; a
-leading `.` is `%2E`.  The UID is arbitrary text and may contain `/`,
-spaces or non-ASCII.  If the encoded name exceeds `Sys->NAMEMAX` (256,
-`module/sys.m:80`), the filename is the lowercase SHA-256 of the UID
-plus `.u`, and the real UID is read from the object body.  The mapping
-is always recoverable from the body, never from the name alone.
+In `caldev -l` mode the same tree is served over the authenticated
+connection.  The authenticated user selects `/calendars/<user>/...`;
+the client's attach name is ignored.  A configured admin sees all
+collections; a foreign caller sees its own (and any shared family
+collection in the ACL).  Reads of another user's collection are
+`Eperm`.
 
-`etag` values are stored raw, including quotes.  A weak ETag
-(`W/"..."`) is recorded but cannot be used in `If-Match` (RFC 7232
-requires strong comparison); see §9.5.
+**Local writes.**  Writing `calendars/<user>/<collection>/<uid>.ics`
+with `OCREATE|OWRITE` (create) or `OWRITE|OTRUNC` (replace) buffers
+per fid, validates on clunk (one `VCALENDAR`, one UID matching the
+filename, `DTSTART` for `VEVENT`, size limit), then commits through
+`Caldev.write`: new `seq`, immutable object, log record, new ETag.
+`Remove` appends a `del`.  A local write is the server's own
+authority: it does not take an HTTP `If-Match`.  A CalDAV client that
+still holds the old ETag gets `412` on its next PUT and the normal
+conflict report; local and remote are never merged silently.
 
-### 4.2 `calendar/index`, `calendar/<date>`, `calendar.status`
+Reads of `<uid>.etag` let a local editor or a federating `calsync` do a
+read-modify-write check against the ETag it last saw.  The plain 9P
+write is last-writer-wins; a conditional writer takes `<uid>.lock`
+with `OEXCL`, re-reads `<uid>.etag`, writes only if it still matches,
+and releases.  This is the 9P equivalent of HTTP `If-Match`; the
+server-side store lock serializes the commit either way.  A local
+writer that ignores the lock is still serialized but can overwrite;
+the federation client never does.  Locks live in
+`store/locks/<collection>/<uid>` with `pid time`; a lock older than
+10 minutes is broken and logged, as with the store lock.
 
-Generated by `caldev` from the same instance set as `day/` and
-`range/`, so the tablet's view and the app's view cannot disagree.
-The Wada views apply the old script's dedup on
-`(date, clock, summary)` after expansion, and `calendar.status`
-counts the deduped rows; the JSON views keep every instance.  The
-formatting rules are §2.1–§2.3.  Generation is in memory; the
-files are not written to the backing store, so there is no
-file-replacement race for them.
+`ctl sync [name]` writes a request (it does not start a process);
+`localcron` runs `calsync` and clears it.  This keeps import/federation
+out of `calsrv` and `caldev`.
 
-Only dates in the configured window (`window.past`,
-`window.future`; defaults 365/365) have a `calendar/<date>` file.  A
-read of `calendar/<date>` outside the window is `Enotfound`, except
-that `calendar/index` always exists.  `day/<date>` and `range/` are
-generated on demand within the expansion cap.  `-T YYYY-MM-DD` fixes
-"today" for tests.
+`day/` and `range/` are JSON (`module/json.m`, `appl/lib/json.b`), one
+object with `instances`; `days` counts actual local days overlapped.
+The Wada views apply the old dedup; the JSON views keep every
+instance.
 
-### 4.3 Raw objects
-
-`objects/<uid>.ics` is the **exact bytes** the server returned for
-that resource: the whole `VCALENDAR`, one UID, the master plus any
-`RECURRENCE-ID` overrides.  Unknown properties (`X-*`, `ATTACH`,
-`VALARM`, vendor properties) are never rewritten by a sync.  An edit
-from a client is also stored as the client's bytes after validation.
-This is what makes round-tripping trivial in the normal path; the
-parser/serializer is for indexing, expansion and synthesized edits.
-
-`tasks/objects/<uid>.ics` is the same for `VTODO`.
-
-A resource with no UID or invalid syntax goes to `rejected/` with
-`.why`, and the rest of the collection is untouched.  A resource with
-more than one UID is accepted under the first UID and flagged
-`multi-uid` in `sync/log`; edits to it are refused until it is split.
-
-### 4.4 `day/` and `range/` (JSON)
-
-Machine-readable views are JSON, not libtab, because summaries,
-locations and UIDs may contain newlines, commas and `=`.  `day/<date>`
-is one JSON object:
-
-```json
-{"schema":"instances","date":"2026-11-29","zone":"America/Los_Angeles",
- "instances":[
-  {"uid":"...","recur":"","start":"2026-11-29T09:00:00-08:00",
-   "end":"2026-11-29T10:00:00-08:00","allday":0,
-   "summary":"Dentist","location":"Main St","status":"CONFIRMED",
-   "days":1}
- ]}
-```
-
-`range/<from>-<to>` has `"from"`, `"to"` and the same `instances`
-array; dates are inclusive, the range end is exclusive at local
-midnight.  Instances that overlap the day/range are included,
-including multi-day events and all-day events (whose `end` is the
-exclusive next-day midnight).  Sorting is by `start`, then UID, then
-`recur`.
-
-`days` is the number of local days overlapped, computed from the
-instance's local start/end, not from a 24-hour assumption.
-
-The emitter is a small fixed-shape writer in `caldev.b` (the views
-have a known schema, so a general writer is not needed); the verified
-JSON module (`module/json.m`, `appl/lib/json.b`) parses and validates
-the views in the tests, and is the parser for any future
-`status.json`.
-
-### 4.5 `tasks/`
-
-`tasks/index` is libtab:
-
-```
-schema=tasks
-
-uid=...
-due=2026-12-01T17:00:00-08:00
-status=NEEDS-ACTION
-summary=Return the form
-priority=5
-```
-
-`tasks/<date>` is a human view in the same style as
-`calendar/<date>`: `HH:MM  summary  [STATUS]`, with `Due` when there
-is no time.  `tasks/` is not read by Wada's calendar tile; it is for
-the app and for `ctl`/scripts.
-
-### 4.6 `sync/`, `outbox/`, `conflict/`, `rejected/`
-
-- `sync/state` is libtab scalars, no nested structures:
-
-```
-schema=caldav-state
-zone=America/Los_Angeles
-collection=family
-lastok=2026-11-29T09:12:00Z
-lastattempt=2026-11-29T09:12:00Z
-lasterr=
-nexttry=0
-```
-
-- `sync/collections/<name>/state` holds the per-collection URL, ctag
-  and sync token.  `sync/etags/<name>/<uid>` holds one object's href,
-  ETag and body hash, percent-encoded so a token or href with
-  spaces/quotes cannot break the file.
-- `sync/log` keeps the last N runs, newest first, one line each:
-  `2026-11-29T09:12:00Z ok pulled=12 pushed=1 conflicts=0`.
-  A failed run is `... offline connect: ...`, `... auth ...`,
-  `... parse <href>: <line>: <why>`.
-- `sync/request` is a zero-length file; writing it queues a sync.
-  `calsync` truncates it at the start of a run.
-- `sync/lock` is created with `OEXCL`; `calsync` and `caldev` writes
-  take it.  A stale lock (pid + timestamp, older than 10 minutes) is
-  broken and logged.
-- `outbox/<uid>.meta` is libtab: `action=put|delete`, `base=<etag>`,
-  `collection=<name>`, `seq=<n>`.  `base=*` means a create
-  (`If-None-Match: *`).
-- `conflict/` holds both sides after a `412`; `ctl resolve` decides.
-- `rejected/` holds the bytes and a one-line reason.
-
-### 4.7 `ctl` and `config`
-
-`ctl` read returns a short status block (the same facts as `status`,
-plus collection names).  `ctl` write is line-oriented; the write
-returns the byte count or a 9P error string.  Verbs:
-
-```
-sync [name]                       queue a sync (all collections or one)
-sync-add name=family kind=event url=https://dav.example/family/ key=family
-sync-rm name=family
-reload                            re-read objects/ and rebuild views
-resolve <uid> local|server        resolve a 412 conflict
-rm <kind> <uid>                   same as a 9P Remove
-timezone America/Los_Angeles      set the display zone
-window 365 365                    past/future days for the tile view
-debug on|off
-```
-
-Create and edit are file writes, not `ctl` verbs: the body is the
-object, and a line protocol would have to carry it.  `ctl` covers the
-operations that are not file-shaped: sync, config, resolve, reload,
-and a convenience delete.
-
-`config` is a libtab file in the store; `ctl` rewrites it
-temp+`fwstat`+`wstat` (there is no rename-over-existing; §5.4) and
-`caldev` reloads.  It contains URLs and factotum key *names*, never
-passwords.  Mode 0600.
+`ctl` verbs: `status`, `collections`, `reload`, `compact`, `gc`,
+`listen http <addr>`, `listen 9p <addr>`, `key <path>`, `tls reload`,
+`sync [name]`, `debug on|off`.  Accounts are not a ctl concern: they
+are keyfs/authsrv entries.
 
 ---
 
-## 5. The write path
+## 5. The HTTP server (`httpd`)
 
-Edits from the device are whole-object writes, not field edits.  That
-is deliberate: a field editor cannot preserve unknown properties, and
-the raw object is the unit CalDAV PUTs.
+### 5.1 There is no HTTP server library in `.ref`
 
-### 5.1 Create
+Verified:
 
-- Client creates `objects/<uid>.ics` (`OCREATE|OWRITE`, optional
-  `OEXCL`) with a full `VCALENDAR`/`VEVENT`.
-- `caldev` buffers the bytes per fid.  Writes must be sequential;
-  an out-of-order offset is `Ebadarg`.  Cap: 1 MB per object, 16 MB
-  per fid.
-- On `Clunk`, validate: one `VCALENDAR`; one UID; the UID must equal
-  the decoded filename; `DTSTART` present for `VEVENT`; no duplicate
-  UID in the store.  On failure, the clunk returns the error and no
-  file is created.
-- On success, write `objects/.tmp.<pid>.<seq>`, `fwstat(fd,
-  nulldir)` to flush (the "wstat changing nothing is a sync" idiom,
-  `appl/cmd/brick.b:1028`), close, then rename with
-  `sys->wstat(tmp, d.name = "<uid>.ics")` (`appl/cmd/mv.b:96-100`).
-- Append `outbox/<uid>.meta` with `action=put`, `base=*` and delete
-  the meta only after the server confirms.  A create is sent with
-  `If-None-Match: *`.
-- Bump `sync/objects.rev` last.
+- `.ref/module/web.m` is a client: `readurl`, `posturl`.
+- `.ref/appl/lib/web.b` is a client built on `webget`.
+- `.ref/appl/cmd/webfs.b` is a client filesystem over `webclient`.
+- `webclient` (`.ref/module/webclient.m:84-113`) is a client only.
 
-### 5.2 Edit
+There is no request parser, no listener loop, no response writer.
+`httpd.m`/`.b` is therefore part of this project.  It is small on
+purpose: HTTP/1.1, the methods in §6, no proxying, no CGI.
 
-- Open the existing object `OWRITE|OTRUNC`, write the full new body,
-  clunk.  Same validation; the UID must not change.
-- Queue `action=put` with `base=<the ETag last seen for that object>`
-  (or `base=weak`/`base=none` if the server gave none; §9.5).
-- The old body is kept in `conflict/` only if a `412` happens, not
-  before.
+### 5.2 Shape
 
-### 5.3 Delete
+```limbo
+Httpd: module
+{
+	PATH: con "/dis/lib/httpd.dis";
 
-- 9P `Remove` on `objects/<uid>.ics`.
-- Move the body to `outbox/<uid>.ics` and write
-  `action=delete`, `base=<etag>`, then remove the live object and
-  update the index.  If the DELETE fails with `412`, the body is
-  still there to restore under `conflict/`.
-- Deleting an object with a queued unsent create cancels the create
-  instead of queueing a delete.
+	Header: adt { name, value: string; };
+	Request: adt {
+		method, target, version: string;
+		headers: list of ref Header;
+		body: array of byte;
+		remote: string;
+	};
+	Response: adt {
+		status: int;
+		reason: string;
+		headers: list of ref Header;
+		body: array of byte;
+	};
+	Handler: adt {
+		serve: fn(r: ref Request): ref Response;
+	};
+	Limits: adt {
+		line: int;		# request line, default 8192
+		headers: int;		# bytes, default 16384
+		nheaders: int;		# default 64
+		body: int;		# default 16 MiB
+		requests: int;		# per connection, default 100
+		idle: int;		# ms, default 30000
+	};
+	serve: fn(addr: string, h: ref Handler, l: ref Limits): string;
+}
+```
 
-### 5.4 Commit, atomicity and locking
+Request rules:
 
-Inferno has no `Sys` call that renames over an existing target; `mv`
-implements rename as `remove(target)` then
-`wstat(source, name)` (`appl/cmd/mv.b:96-100`).  There is therefore a
-window in which the target name does not exist.  We accept it and
-make recovery explicit:
+- Request line: `METHOD SP request-target SP HTTP/1.1`; CRLF only.
+  Reject `HTTP/1.0` bodies without length; accept `HTTP/1.0` with
+  `Connection: close` for old clients.
+- Headers: case-insensitive names, no obs-fold, no NUL, no duplicate
+  `Content-Length`, no `Content-Length` with `Transfer-Encoding`
+  (request-smuggling defence: 400 and close).
+- `Transfer-Encoding: chunked`: decode, reject chunk extensions over
+  1 KiB, cap the decoded body at `Limits.body`.
+- `Expect: 100-continue`: send `HTTP/1.1 100 Continue\r\n\r\n` before
+  reading the body; otherwise 417.
+- `Content-Length` required for PUT/REPORT/PROPFIND bodies unless
+  chunked.
+- Keep-alive: HTTP/1.1 default; `Connection: close` honoured; at most
+  `Limits.requests` per connection; idle deadline `Limits.idle`.
+- Response: `Content-Length` always (we have the whole body); no
+  chunked responses; `Date` in RFC 1123 GMT, `Server: limbo-caldav`,
+  `Connection: keep-alive|close`.
+- `HEAD`: same headers, no body.
+- `OPTIONS *`: 200 with `Allow`/`DAV`.
 
-- Write a `replace <uid>` record to `sync/journal` before removing the
-  target; clear it after the `wstat` succeeds.
-- Readers (`caldev`) keep the last good in-memory object and only
-  replace it after a successful parse.  A client that opens during
-  the window gets `Enotfound`, which 9P clients already handle.
-- On startup, any `.tmp.*` file is deleted; an object named in the
-  journal but missing is re-fetched by the next sync.
-- Writes and syncs serialize on `sync/lock`.  A write while a sync
-  holds the lock waits (short) or returns `busy`; `caldev` does not
-  block its server loop on the lock.
+Limits are enforced before allocation: 8 KiB line, 16 KiB headers, 64
+headers, 16 MiB body, 100 requests, 30 s idle.  A violation is 400,
+413, 414 or 431 and closes the connection.
 
-### 5.5 Conflicts (`412`)
+### 5.3 Connections, deadlines, slow clients
 
-`calsync` on `PUT` or `DELETE`:
+`serve` announces and accepts in one Prog; each accepted connection is
+a `spawn`ed handler with its own pid.  A watchdog Prog sleeps for the
+read/idle deadline and kills the handler through
+`/prog/<pid>/ctl` — the pattern in `.ref/appl/cmd/listen.b:434-459`
+(`kill` writes the ctl file at `:453`).  A watchdog that fires also
+hangs up the network fd.  Per-source and total pre-auth connection
+caps follow `.ref/appl/cmd/listen.b:31-75,400-432`: default 8 per
+source, 64 total.
 
-1. `412 Precondition Failed` (or `409` for a missing parent):
-   fetch the server's current body with `GET` (or a `calendar-multiget`
-   of that href), store it as `conflict/<uid>.server.ics`;
-2. store the local body as `conflict/<uid>.local.ics`;
-3. leave `objects/<uid>.ics` at the local version, mark
-   `sync/conflicts/<uid>` with the base ETag, append
-   `conflict <uid>` to `sync/log`;
-4. never merge silently.
+On a single-threaded `disvm` a blocking read in one handler can still
+stall the VM; the watchdog is the mitigation, and a reverse proxy is
+the deployment escape hatch.  The interfaces do not change.
 
-`ctl resolve <uid> local` re-queues the local body with the fresh
-ETag (an explicit overwrite); `ctl resolve <uid> server` replaces the
-object with the server copy and drops the outbox entry.  Until
-resolved, the object is readable and visible in the views, and
-`status` says `1 conflict`.
+### 5.4 HTTPS
 
-A `412` on a create is treated the same way (the UID already exists
-on the server under a different href, or a stale `If-None-Match`).
+`Tls->server` is verified in `.ref/module/tls.m:152-183`: TLS 1.3
+only, ECDSA P-256 server certificate, `ServerConfig` with
+`certs`/`key`/`alpn`/`suites`, `checkserver`, `pemblocks`, `p256key`.
+`calsrv` loads `tls/cert.pem` and `tls/key.pem` at startup,
+`checkserver` refuses a bad pair, and ALPN offers only `http/1.1`.
+There is no HTTP/2.  TLS 1.3 + P-256 is fine for current DAVx5,
+Thunderbird and iOS/macOS; a client that cannot do TLS 1.3 needs a
+terminating proxy, which is outside this server.
+
+Plain HTTP is allowed only for diagnostics without authentication
+(loopback, no credentials).  There is no `insecure-auth` flag and no
+plain-HTTP password login, including on loopback; Basic is accepted
+only inside TLS.
 
 ---
 
-## 6. Modules and interfaces
+## 6. The CalDAV/WebDAV server (`calsrv`)
 
-Layout in the repository mirrors the Inferno tree so it can be
-installed anywhere:
+### 6.1 URL space and discovery
+
+```
+/.well-known/caldav             301/302 to /
+/                               200 text/plain, or PROPFIND for principal
+/principals/<user>/             principal resource
+/calendars/<user>/              calendar home
+/calendars/<user>/<coll>/       collection
+/calendars/<user>/<coll>/<uid>.ics
+```
+
+- `PROPFIND /` returns `D:current-user-principal` and
+  `D:principal-URL`.
+- `PROPFIND /principals/<user>/` returns `C:calendar-home-set`,
+  `C:calendar-user-address-set` (`mailto:<user>@<host>`),
+  `D:displayname`.
+- `PROPFIND Depth: 1` on the home lists collections with
+  `D:resourcetype` (`collection` + `C:calendar`), `D:displayname`,
+  `C:supported-calendar-component-set`, `CS:getctag`, `D:sync-token`,
+  `C:calendar-description`, `A:calendar-color`, `A:calendar-order`.
+- `/.well-known/caldav` is unauthenticated and redirects to `/`; this
+  is RFC 6764 discovery for DAVx5, Thunderbird and Apple.
+
+`OPTIONS` returns `DAV: 1, calendar-access` and an `Allow` of
+`OPTIONS, GET, HEAD, PROPFIND, PROPPATCH, REPORT, PUT, DELETE,
+MKCALENDAR`.  No `LOCK`/`UNLOCK`: we do not claim DAV class 2 or 3.
+Clients that need class 2/3 are out of scope until there is evidence;
+the target clients use class 1 + `calendar-access`.
+
+### 6.2 Methods and status
+
+| Method | Behaviour |
+|---|---|
+| `OPTIONS` | 200; `DAV`, `Allow`, `MS-Author-Via: DAV` |
+| `GET`/`HEAD` | object: `text/calendar; charset=utf-8`, `ETag`, `Last-Modified`; collection: 405; `/`: 200 text |
+| `PROPFIND` | 207 multistatus; `Depth: 0` or `1`; depth infinity 403 |
+| `PROPPATCH` | 207; displayname, calendar-description, calendar-color/order; protected props 403 |
+| `REPORT` | `calendar-query`, `calendar-multiget`, `sync-collection`; other reports 403 with `supported-report` |
+| `PUT` | 201 create / 204 replace; `If-Match`, `If-None-Match`; 412, 409, 415, 413 |
+| `DELETE` | 204 object/collection; `If-Match` on object; 412; 404 |
+| `MKCALENDAR` | 201; body displayname/components/timezone; 405 if exists; 409 if parent missing |
+| `MKCOL` | 405 (calendars are made with `MKCALENDAR`) |
+
+`GET` on an object is for debugging and for clients that fetch a body
+directly; sync and query use `REPORT`.  `GET` on a collection returns
+405 with `Allow`.
+
+### 6.3 PROPFIND and PROPPATCH
+
+Live properties:
+
+- `D:resourcetype`, `D:displayname`, `D:getetag`,
+  `D:getcontenttype`, `D:getcontentlength`, `D:getlastmodified`.
+- `D:current-user-principal`, `D:principal-URL`.
+- `C:calendar-home-set`, `C:calendar-user-address-set`.
+- `C:supported-calendar-component-set` (`VEVENT`, `VTODO`).
+- `C:calendar-description`, `C:calendar-timezone` (stored VTIMEZONE or
+  404), `C:max-resource-size`.
+- `CS:getctag`, `D:sync-token`, `D:supported-report-set`.
+- `A:calendar-color`, `A:calendar-order` (Apple namespace).
+- `D:current-user-privilege-set` (`read`, `write`, `write-content`,
+  `bind`, `unbind` for the owner).
+
+`PROPFIND` accepts `<D:prop>` (named), `<D:allprop>`, `<D:propname>`.
+Unknown properties get a 404 propstat, not a failed request.  The
+response groups 200 and 404 propstats per href.  `Brief: t` is
+honoured by omitting values (names only); it is not required.
+
+`PROPPATCH` supports `displayname`, `calendar-description`,
+`calendar-color`, `calendar-order` (set and remove).  Anything else is
+403 with `<D:cannot-modify-protected-property/>`.  Property changes
+append a `meta` record: the collection's ctag advances; the object
+set does not change, so `sync-collection` reports no new href.
+
+### 6.4 REPORT
+
+`calendar-query`:
+
+- Parse `C:comp-filter` (`VCALENDAR` then `VEVENT`/`VTODO`),
+  `C:time-range start/end` in UTC, `C:prop-filter`/`C:param-filter`
+  (optional, basic text match), and `C:expand`/`C:limit-recurrence-set`.
+- Filter by the recurrence set: a master whose `DTSTART` is outside
+  the range but whose occurrence is inside must be returned.  The
+  `icalendar` engine expands with a cap (10,000 instances per object,
+  100,000 per request); exceeding it is 403 with
+  `<C:number-of-matches-within-limits/>`.
+- Without `C:expand`, return the stored object bytes unchanged.
+- With `C:expand`, return one `VCALENDAR` per object containing one
+  `VEVENT`/`VTODO` per instance in the range, each with
+  `RECURRENCE-ID`, `DTSTART`, `DTEND`, and the master's other
+  properties; `DTSTAMP`/`UID` preserved.  This is what Apple clients
+  ask for.
+- `C:limit-recurrence-set` is treated like a time-range for the
+  returned set; other `limit-*` values are ignored with a log line.
+
+`calendar-multiget`: a list of `D:href`; return 200 propstat with
+`getetag` + `calendar-data` for present objects and 404 for missing;
+cap 50 hrefs / 4 MiB per request.
+
+`sync-collection`:
+
+- `D:sync-token` empty or absent: return all live objects and a new
+  token (initial sync).
+- With token `<collection>/<seq>`: return `put` records with
+  `seq > token` and `del` records with `seq > token`, as 200 responses
+  (with `getetag`) and 404 responses (deletions); end with the new
+  `D:sync-token`.
+- A token from another collection, a malformed token, or `seq` below
+  the snapshot base: 403 with `<D:valid-sync-token/>`; the client does
+  a full query.
+- `sync-level` must be `1`; `infinite` is 403.
+
+Reports we do not implement (`free-busy-query`, `principal-search`)
+return 403 with `<D:supported-report/>`; they are not advertised in
+`supported-report-set`.
+
+### 6.5 PUT, DELETE, MKCALENDAR and conditionals
+
+`PUT`:
+
+- Require `Content-Type: text/calendar` (parameters allowed); 415
+  otherwise.
+- Body cap 10 MiB (object), 16 MiB (HTTP); 413 above.
+- Parse: one `VCALENDAR`, one UID, one component type, `DTSTART` for
+  `VEVENT`; UID must match the href basename without `.ics`; 409 with
+  `<C:no-uid-conflict/>` otherwise.
+- `If-None-Match: *` create only; existing → 412.
+- `If-Match: <etag>` replace only if current ETag matches; mismatch →
+  412.  `If-Match: *` means exists.
+- `If-Unmodified-Since` is ignored with a log line (Last-Modified is
+  advisory; ETag is the condition).
+- On success, commit through `Caldev.write`, return 201/204 with the
+  new `ETag`.
+
+`DELETE`:
+
+- Object: `If-Match` as above; 204; 412 on stale; 404 if absent.
+- Collection: recursive delete under the lock; 204; `Depth` ignored;
+  the ctag/token advance so clients drop the objects.
+- Deleting a collection does not delete the keyfs/authsrv account.
+
+`MKCALENDAR`:
+
+- Parent must exist (409), target must not (405).
+- Body may set `displayname`, `supported-calendar-component-set`,
+  `calendar-timezone`, `calendar-description`, `calendar-color`,
+  `calendar-order`; defaults are `VEVENT,VTODO`, empty timezone.
+- Commit a `collections/<name>/meta` and an initial empty state; 201.
+- `MKCOL` is 405; `MKCALENDAR` is the CalDAV way.
+
+`PROPPATCH` on an object is 403 (properties live on collections).
+
+### 6.6 ETag, ctag and sync-token semantics
+
+- **ETag** = `"<sha256-hex>"` of the stored bytes.  Strong; changes on
+  any byte change; stable across reads.
+- **ctag** = `"<collection>-<seq>"` where `seq` is the highest global
+  sequence affecting the collection (object or metadata).  A client
+  that sees the same ctag can skip the query.
+- **sync-token** = `http://limbo-caldav/sync/<collection>/<seq>`.
+  Opaque to clients; our client parses it for tests.  `seq` is the
+  global sequence at the time of the response.
+- **Initial token**: a `sync-collection` with no token returns all
+  current objects and a token at the current `seq`.
+- **Deletions**: a `del` record after the token yields a 404 response
+  for that href in the report.
+- **Token expiry**: after compaction, a token below the snapshot base
+  gets 403 `valid-sync-token`; the client falls back to
+  `calendar-query`.
+- **Consistency**: a token is only issued after the log append is
+  flushed; a response never contains a change that is not durable.
+
+### 6.7 Auth: system accounts, Basic and Digest over TLS
+
+**No userpass RPC exists yet.**  `.ref` has no `auth_userpasswd`
+equivalent.  `logind` is the login(6) certification signer, not a
+password check (`.ref/appl/cmd/auth/logind.b:1-6,33`); `keysrv` only
+changes a secret (`.ref/appl/cmd/auth/keysrv.b:3-5`); `keyfs` stores
+only `name`, `secret`, `expire`, `status`, `failed`
+(`.ref/appl/cmd/auth/keyfs.b:33-53,790-860`); `Login` has `secret` and
+`same`, not a verify call (`.ref/module/security.m:54-87`).  The
+auth server today can check a password only by reading keyfs and
+comparing `Login->secret` itself.
+
+**Smallest addition: a local `authsrv` check service.**  A new, small
+`authsrv` serves `/mnt/authsrv/userpasswd` and `/mnt/authsrv/digest`
+over 9P to local clients.  It runs as the keyfs owner (host owner),
+like `logind`, mounts the keyfs instance that serves that user, and
+reads `/mnt/keys/<user>/secret` (the `logind` pattern,
+`.ref/appl/cmd/auth/logind.b:511`) and the HA1 record below.  Keyfs
+serves only the user that started it
+(`.ref/appl/cmd/auth/keyfs.b:327-333`), so this is the only way to see
+all accounts; calsrv's namespace has no `/mnt/keys` and cannot mount
+it.  Authsrv returns only `ok`/`deny`/`stale`/`throttled`, never a
+secret or HA1.  The exact service name and transport are an open
+question (§15.4); this is the smallest interface that keeps calsrv out
+of the key database.
+
+**Password clients (phones, desktops).**  They send Basic or Digest
+over HTTPS.  `calsrv` never reads keyfs, never stores a password or a
+per-user key, and never provisions accounts.
+
+- **Basic:** `Authorization: Basic base64(user:password)`.  `calsrv`
+  sends `userpasswd` to authsrv; authsrv computes
+  `Login->secret(user, password)` and compares it with the keyfs secret
+  using `Login->same` (constant-time,
+  `.ref/module/security.m:87`), accepting the old keyfs form with
+  `oldsecret`/`secretform` as `logind` does
+  (`.ref/module/security.m:64-65`).  The password exists only in the
+  request buffer and the local authsrv call; it is not persisted,
+  logged or cached in plaintext.  A missing key, a failed check or an
+  unavailable authsrv is 401/503; there is no fallback.
+- **Digest:** `WWW-Authenticate: Digest realm="limbo-caldav",
+  qop="auth", algorithm=SHA-256, nonce=..., opaque=...`, plus a
+  SHA-256/`MD5` variant and Basic.  `calsrv` parses `username`,
+  `realm`, `nonce`, `nc`, `cnonce`, `qop`, `algorithm`, `uri`,
+  `response`; it checks the realm/URI/method and the nonce/nc replay
+  window, then sends the response to authsrv's `digest` operation.
+  Authsrv retrieves the stored HA1 and verifies; calsrv never sees the
+  password or HA1.  `qop=auth` only; `auth-int` is refused.
+
+**HA1 storage for Digest.**  A Digest HA1 is
+`H(user:realm:password)` for the exact realm `limbo-caldav`.  The keyfs
+secret is PBKDF2, so HA1 cannot be derived from it.  The design extends
+the keyfs user record with an optional CalDAV block:
+
+```
+realm=limbo-caldav
+ha1-sha256=<hex>        # RFC 7616 preferred
+ha1-md5=<hex>           # for clients that require MD5
+secret=<hex sha256 of keyfs secret>   # binds HA1 to this password
+updated=<epoch>
+```
+
+The keyfs file is already AES-256-GCM encrypted
+(`.ref/appl/cmd/auth/keyfs.b:790-860`), so the block is protected like
+the secret.  Keyfs adds a `Qcaldav` qid and a fifth per-user file,
+`/mnt/keys/<user>/caldav`; the pack/unpack record carries the block,
+and an old record without it is Digest-disabled until the password is
+set again.  Authsrv reads that file without the master key.
+`auth/passwd` and `changelogin` write it whenever the password is set
+or changed, because only they have the plaintext long enough to compute
+HA1 (`.ref/appl/cmd/auth/passwd.b`,
+`.ref/appl/cmd/auth/changelogin.b`).  If the secret fingerprint does
+not match, Digest is `stale` and the client falls back to Basic; Basic
+still works.  **A stored HA1 is password-equivalent for that realm**
+and must be protected like a key: never logged, never served to
+calsrv, only read inside authsrv.  If extending keyfs is too invasive,
+the fallback is an encrypted sidecar under the keyfs store; that is an
+open question (§15.4).
+
+**Nonce and replay state (calsrv).**  A nonce is
+`base64(time || HMAC-SHA256(nonce-key, realm || time))`, valid for five
+minutes; an expired nonce is `401` with `stale=true`.  For each
+nonce/user, calsrv keeps the highest accepted `nc` and a small window;
+a repeated or lower `nc` is rejected.  The nonce key is a 0600 file
+(`tls/nonce.key`), rotated on `tls reload`.  `qop=auth` only;
+`algorithm=SHA-256` or `MD5`; `charset=UTF-8`.
+
+**Plain HTTP password login is refused**, including on loopback.
+There is no `insecure-auth` flag.  TLS tests use a test P-256
+certificate; the Radicale oracle runs plain HTTP with authentication
+off on its own port, which is not calsrv.
+
+**Plan 9/Inferno clients.**  They do not use HTTP passwords; they use
+their own host auth (factotum/keyfs, `Auth`/Keyring) and authenticated
+Styx (`caldev -l`), or `calsync` over 9P.  Their identity is the
+authenticated id, not an HTTP header.  The 9P key material is
+provisioned through factotum/keyfs and read as a keyfile; this is not
+an HTTP password login.
+
+**Cost and caching.**  Basic pays PBKDF2-HMAC-SHA-384 inside authsrv
+(200,000 iterations, `.ref/module/security.m:62`), so calsrv caches a
+successful `(user, hash(Authorization))` for 10 minutes (bounded, 256
+entries) and the connection's user for its lifetime.  A password
+change bumps an account version that authsrv returns; a cache hit
+checks it, so the old credential stops working immediately.  Digest is
+one HA1 lookup and hash; only nonce/nc state is kept.  Authsrv
+rate-limits failures per source and user with `Login->charge`/`cleared`
+(`.ref/module/security.m:110-115`), with a delay and a cap.  TLS keys,
+certs and the nonce key are files, not keys in the tree; `tls reload`
+re-reads them.
+
+`calsync` outbound credentials are unchanged: a `proto=pass` factotum
+key in the *client's* factotum, read with `Factotum->getuserpasswd`,
+sent as Basic or Digest over TLS.  That is a client key, not a server
+account or a calsrv key.
+
+### 6.8 Limits and errors
+
+- Request/body limits in §5.2; object max 10 MiB; multiget 50/4 MiB;
+  query expansion caps 10,000/100,000.
+- Errors carry a DAV XML body where the protocol defines one:
+  `<D:error>` with `<D:valid-sync-token/>`, `<C:no-uid-conflict/>`,
+  `<C:number-of-matches-within-limits/>`,
+  `<D:cannot-modify-protected-property/>`.
+- 500 for a damaged collection; the rest of the server keeps serving.
+- No stack trace, file path or account name in a response; details go
+  to the server log.
+- Every request logs method, target, status, bytes, user (if known),
+  duration and remote; bodies are not logged.
+
+### 6.9 Scheduling
+
+RFC 6638 (`schedule-inbox-URL`, `schedule-outbox-URL`, `iTIP`) is out
+of scope.  Those properties are absent (404 propstat), so Apple clients
+turn off invitations and still sync calendars.  No `calendar-auto-schedule`
+in `DAV`.  This is revisited only if a target client cannot work
+without it.
+
+---
+
+## 7. Target client quirks
+
+These are the behaviours `calsrv` must satisfy.  "Must work without" is
+a hard requirement; "uses" is an optimization we support.
+
+| Client | Discovery and sync | Must work without | Quirks to satisfy |
+|---|---|---|---|
+| **DAVx5** (Android) | `/.well-known/caldav`; principal and home; RFC 6578 `sync-collection` when a token is advertised; `calendar-multiget` | `sync-collection` (falls back to ctag + `calendar-query`) | `PROPFIND Depth: 0` on the collection for `current-user-principal`; `resourcetype` must be `<D:collection/>` + `<C:calendar/>`; `supported-calendar-component-set` decides event vs task; `PROPPATCH` displayname/color; stable ETags and 412 handling; 301 on `.well-known` |
+| **Thunderbird** | `.well-known`; principal/home; ctag + `calendar-query`; `calendar-multiget` | `sync-collection` (ctag is the baseline) | `calendar-query` with `time-range` must return recurring masters whose occurrences overlap, not only masters with `DTSTART` inside; `MKCALENDAR`; `PROPPATCH` displayname/color; 207 multistatus; Basic auth; no HTML error pages |
+| **iOS/macOS Calendar** | `.well-known`; principal/home; `calendar-user-address-set`; ctag + `calendar-query`; `calendar-multiget` | `sync-collection`; scheduling | `calendar-query` with `C:expand` and `C:limit-recurrence-set` must return occurrences, not just masters; `calendar-color`/`calendar-order` via PROPPATCH; `supported-calendar-component-set`; absence of `schedule-inbox-URL`/`schedule-outbox-URL` must be a clean 404 propstat, not 500; 301 on `.well-known`; `Depth: 1` PROPFIND |
+
+Common to all: XML namespaces (`DAV:`, `urn:ietf:params:xml:ns:caldav`,
+`http://calendarserver.org/ns/`, `http://apple.com/ns/ical/`), 207
+multistatus, `text/calendar; charset=utf-8`, strong ETags,
+`If-Match`/`If-None-Match`, 412, 404 for deleted hrefs in a sync
+report, 403 `valid-sync-token`, and no dependency on an external
+service.
+
+Real-client smoke tests are later (§13.7); until then, representative
+request traces are fixtures.
+
+---
+
+## 8. Modules and interfaces
 
 ```
 module/icalendar.m      appl/lib/icalendar.b
 module/tz.m             appl/lib/tz.b
-module/caldav.m         appl/lib/caldav.b
 module/caldev.m         appl/lib/caldev.b
+module/httpd.m          appl/lib/httpd.b
+module/webdav.m         appl/lib/webdav.b
+module/calsrv.m         appl/lib/calsrv.b
+module/authhttp.m       appl/lib/authhttp.b
+module/styxauth.m       appl/lib/styxauth.b
+module/caldev9p.m       appl/lib/caldev9p.b
+module/caldav.m         appl/lib/caldav.b
 module/xmlutil.m        appl/lib/xmlutil.b
+module/authsrv.m        (new local check client; service in
+                        appl/cmd/auth/authsrv.b)
                         appl/cmd/caldev.b
+                        appl/cmd/calsrv.b
                         appl/cmd/calsync.b
                         t/*_test.b
-lib/tzdata              generated time-zone blob
+lib/tzdata
+lib/tzdata.version
 ```
 
-Installed paths are `/dis/lib/*.dis`, `/dis/caldev.dis`,
+Installed: `/dis/lib/*.dis`, `/dis/caldev.dis`, `/dis/calsrv.dis`,
 `/dis/calsync.dis`, `/module/*.m`, `/lib/tzdata`.
 
-### 6.1 `icalendar.m`
+### 8.1 `icalendar.m`
 
-Parser, serializer, recurrence engine.  It knows nothing about HTTP
-or 9P.  Epoch seconds are `big` throughout.
+Parser, serializer, recurrence engine.  Same interface as the earlier
+design; epoch is `big`.
 
 ```limbo
 Icalendar: module
 {
 	PATH: con "/dis/lib/icalendar.dis";
 
-	Param: adt {
-		name:	string;
-		value:	string;		# unquoted, as written
-	};
+	Param: adt { name, value: string; };
 	Prop: adt {
-		name:	string;		# upper case
+		name:	string;
 		params:	list of ref Param;
-		value:	string;		# unfolded, escape sequences kept
-		raw:	string;		# the unfolded source line, or nil
-		line:	int;		# source line, for diagnostics
-
-		text:	fn(p: self ref Prop): string;	# unescape TEXT
+		value:	string;		# unfolded, escapes kept
+		raw:	string;		# whole unfolded line, or nil
+		line:	int;
+		text:	fn(p: self ref Prop): string;
 		param:	fn(p: self ref Prop, name: string): string;
 	};
 	Comp: adt {
 		name:	string;
 		props:	list of ref Prop;
 		kids:	list of ref Comp;
-
 		get:	fn(c: self ref Comp, name: string): ref Prop;
 		all:	fn(c: self ref Comp, name: string): list of ref Prop;
 	};
-	Cal: adt {
-		root:	ref Comp;
-	};
+	Cal: adt { root: ref Comp; };
 
 	DkDate, DkLocal, DkUtc, DkFloating: con iota;
 	Stamp: adt {
 		kind:	int;
-		sec:	big;		# UTC seconds; DATE is midnight UTC
-		y, mo, d:	int;	# as written
-		h, mi, s:	int;
+		sec:	big;
+		y, mo, d, h, mi, s: int;
 		tzid:	string;
 	};
-
 	Rrule: adt {
-		freq:	int;
-		interval:	int;
-		count:	int;		# 0 if absent
-		until:	ref Stamp;	# nil if absent
-		wkst:	int;		# 0=MO ... 6=SU
+		freq, interval, count, wkst: int;
+		until:	ref Stamp;
 		bysec, bymin, byhour:	array of int;
-		byday:	array of (int, int);	# (ordinal, weekday); 0 = every
-		bymday, byyday, byweekno, bymonth, bysetpos:	array of int;
+		byday:	array of (int, int);
+		bymday, byyday, byweekno, bymonth, bysetpos: array of int;
 	};
-
 	Instance: adt {
-		uid:	string;
-		recur:	string;		# RECURRENCE-ID text, "" for the master
-		start:	big;
-		end:	big;		# exclusive
+		uid, recur, summary, location, status, tzid: string;
+		start, end:	big;
 		allday:	int;
-		summary:	string;
-		location:	string;
-		status:	string;
-		tzid:	string;
 	};
 
 	parse:		fn(data: array of byte): (ref Cal, string);
@@ -624,98 +948,178 @@ Icalendar: module
 }
 ```
 
-Notes:
+Unknown properties survive through `raw`; an edit clears `raw` and the
+serializer rebuilds from name/params/value, refolding at 75 octets.
+`parse` accepts CRLF and LF; `serialize` emits CRLF and never splits a
+UTF-8 sequence.  `BYSETPOS` is applied after the other `BY*` rules and
+before the `DTSTART` filter (RFC 5545 §3.3.10).  `UNTIL` is inclusive;
+`COUNT` counts the generated set before `EXDATE`.  `RDATE` accepts
+`PERIOD`; `DTEND`/`DURATION` conflict is a warning.  Expansion is
+bounded by `limit` and returns an error, not a hang.  `expand`
+resolves each component's `TZID` through `Tz->load`; embedded
+`VTIMEZONE` wins; the `zone` argument is for floating times and the
+final fallback.
 
-- `Prop.raw` is the unfolded logical line with its original casing,
-  parameter quoting and escaped value.  The serializer emits `raw`
-  when the property has not been edited, refolded at 75 octets, and
-  rebuilds from name/params/value when it has.  An edit clears `raw`.
-  That is how unknown properties and parameters survive.
-- `parse` accepts CRLF and bare LF; `serialize` emits CRLF.  Folding
-  never splits a UTF-8 sequence.
-- Recurrence is per `VCALENDAR`, not per component, so overrides
-  (`RECURRENCE-ID`) can be applied.  The engine expands in the
-  frequency's local calendar, then maps each wall time to UTC through
-  the zone.  It applies `BYSETPOS` after the other `BY*` rules and
-  before the `DTSTART` filter (RFC 5545 §3.3.10 order), and bounds
-  itself with `limit` (10,000 instances per object, 100,000 total per
-  request); exceeding the limit is an error string, not a hang.
-  `expand` resolves each component's `TZID` through `Tz->load`, using
-  the `zone` argument only for floating times and as the final
-  fallback; an embedded `VTIMEZONE` is converted to a `Tz->Zone`
-  first.
-- `UNTIL` is inclusive.  `UNTIL` is compared in UTC; if the value is
-  local it is interpreted in the series zone with a warning.
-  `COUNT` counts the generated set before `EXDATE` removes members,
-  and `EXDATE`/`RDATE` are applied after the rule.
-- `RDATE` accepts `PERIOD`; `DTEND` and `DURATION` are mutually
-  exclusive (the second is a warning).
-
-### 6.2 `tz.m`
-
-Loads the shipped IANA blob, converts local wall time to UTC and back,
-and hosts zones built from a `VTIMEZONE`.  It does **not** include
-`icalendar.m` (no module cycle); `icalendar` converts a `VTIMEZONE`
-component to `array of ref Tz->Transition` and calls `Tz->new`.
+### 8.2 `tz.m`
 
 ```limbo
 Tz: module
 {
 	PATH: con "/dis/lib/tz.dis";
 
-	Transition: adt {
-		at:	big;		# UTC seconds
-		off:	int;		# seconds east of UTC
-		isdst:	int;
-		abbr:	string;
-	};
-	Civil: adt {
-		y, mo, d, h, mi, s, wday, yday:	int;
-		off:	int;
-		abbr:	string;
-	};
+	Transition: adt { at: big; off: int; isdst: int; abbr: string; };
+	Civil: adt { y, mo, d, h, mi, s, wday, yday, off: int; abbr: string; };
 	Zone: adt {
 		name:	string;
 		trans:	array of ref Transition;
-		tail:	string;		# POSIX TZ tail, or nil
-
-		local2utc: fn(z: self ref Zone, y, mo, d, h, mi, s: int,
-			      fold: int): (big, string);
+		tail:	string;
+		local2utc: fn(z: self ref Zone, y, mo, d, h, mi, s, fold: int): (big, string);
 		utc2local: fn(z: self ref Zone, t: big): (ref Civil, string);
 		offset:    fn(z: self ref Zone, t: big): int;
 	};
 	load:	fn(name: string): (ref Zone, string);
-	new:	fn(name: string, trans: array of ref Transition,
-		    tail: string): ref Zone;
+	new:	fn(name: string, trans: array of ref Transition, tail: string): ref Zone;
 	utc:	fn(): ref Zone;
 	version: fn(): string;
-	setpath: fn(path: string): string;	# default /lib/tzdata
+	setpath: fn(path: string): string;
 }
 ```
 
-`local2utc` takes `fold=0` for the first of two ambiguous instants,
-`fold=1` for the second.  A nonexistent local time (spring forward) is
-resolved with the offset **before** the gap, which is what Python's
-`zoneinfo` does for `fold=0`: `02:30` on the gap day becomes the
-instant that displays as `03:30`.  The instance's displayed local
-label is the resolved one; the original `DTSTART` text is kept in the
-object for round-trip.
+`fold=0` is the first of two ambiguous instants.  A nonexistent
+spring-forward time uses the offset before the gap (`02:30` displays
+as `03:30`); the original `DTSTART` text stays in the object.  All-day
+is a local date; `DTEND` is exclusive; day boundaries are computed
+from actual instants (23/25-hour days).
 
-### 6.3 `caldav.m`
+### 8.3 `caldev.m`
 
-The client.  It owns HTTP method construction, DAV XML, auth, tokens
-and ETags.  It does not parse iCalendar; it returns bodies.
+Store and views.  `calsrv`, `caldev` and `calsync` all use this; no
+one writes the log directly.
+
+```limbo
+Caldev: module
+{
+	PATH: con "/dis/lib/caldev.dis";
+
+	KEvent, KTask: con iota;
+
+	Meta: adt {
+		displayname, description, color, order, timezone: string;
+		comps:	list of string;	# "VEVENT", "VTODO"
+	};
+	Store: adt { root: string; };
+	Entry: adt {
+		collection, uid, etag: string;
+		seq, mtime:	big;
+		len:	int;
+	};
+	Change: adt { collection, uid, etag: string; seq, mtime: big; deleted: int; };
+
+	open:		fn(root: string): (ref Store, string);
+	reload:	fn(s: ref Store): string;
+	head:		fn(s: ref Store): big;
+	lookup:	fn(s: ref Store, coll, uid: string): (ref Entry, string);
+	list:		fn(s: ref Store, coll: string): (array of ref Entry, string);
+	changes:	fn(s: ref Store, coll: string, seq: big): (array of ref Change, string);
+	read:		fn(s: ref Store, coll, uid: string): (array of byte, string);
+	write:		fn(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string);
+	remove:	fn(s: ref Store, coll, uid: string): (big, string);
+	meta:		fn(s: ref Store, coll: string): (ref Meta, string);
+	setmeta:	fn(s: ref Store, coll: string, m: ref Meta): string;
+	compact:	fn(s: ref Store): string;
+	gc:		fn(s: ref Store, grace: big): string;
+
+	index:	fn(s: ref Store): array of byte;
+	day:	fn(s: ref Store, date: string): array of byte;
+	status:	fn(s: ref Store): string;
+	dayjson:fn(s: ref Store, date: string): array of byte;
+	range:	fn(s: ref Store, from, to: string): array of byte;
+	taskindex: fn(s: ref Store): array of byte;
+}
+```
+
+`write` takes the lock, assigns `seq`, writes the immutable object,
+appends the log, returns the new entry.  It refuses an object over
+10 MiB or a UID that does not match the filename; callers add their
+own protocol checks.  `remove` appends a `del`.  `setmeta` appends a
+`meta` record and updates the metadata file.  `changes` replays object
+`put`/`del` records after `seq` for one collection (`meta` advances
+the ctag but yields no href).  `head` is the last assigned sequence.
+`compact` snapshots and truncates; `gc` removes unreferenced versions
+older than `grace`.
+
+### 8.4 `httpd.m`
+
+The full interface is in §5.2.  It knows nothing about DAV; it parses
+HTTP/1.1 requests and calls one `Handler.serve`.
+
+### 8.5 `webdav.m`
+
+HTTP-independent WebDAV dispatch: request path and depth, property
+lookup, multistatus construction, conditionals, error XML.  It is
+shared by `calsrv` and could serve a plain WebDAV collection later.
+
+```limbo
+Webdav: module
+{
+	PATH: con "/dis/lib/webdav.dis";
+
+	Prop: adt { ns, name: string; };
+	Status: adt { code: int; reason: string; };
+	Result: adt {
+		href:	string;
+		status:	Status;
+		props:	list of (Prop, string);	# value, or nil for 404
+		body:	array of byte;
+	};
+
+	multistatus:	fn(rs: array of ref Result): array of byte;
+	error:		fn(code: int, ns, name: string): array of byte;
+	parse_propfind:	fn(body: array of byte): (list of ref Prop, int, string);
+	parse_depth:	fn(h: string): int;
+	etag:		fn(data: array of byte): string;
+	match:		fn(ifmatch: string, etag: string): int;
+}
+```
+
+### 8.6 `calsrv.m`
+
+CalDAV semantics over `Webdav` and `Caldev`.
+
+```limbo
+Calsrv: module
+{
+	PATH: con "/dis/lib/calsrv.dis";
+
+	Server: adt {
+		store:	ref Caldev->Store;
+		base:	string;		# external URL, for hrefs
+		realm:	string;
+	};
+
+	open:		fn(storeroot, base, realm: string): (ref Server, string);
+	serve:		fn(s: self ref Server, r: ref Httpd->Request): ref Httpd->Response;
+
+	# exposed for tests
+	propfind:	fn(s: self ref Server, user, path: string, depth: int): ref Httpd->Response;
+	report:		fn(s: self ref Server, user, path: string, body: array of byte): ref Httpd->Response;
+	put:		fn(s: self ref Server, user, path: string, body: array of byte,
+			   ifmatch, ifnonematch: string): ref Httpd->Response;
+	delete:		fn(s: self ref Server, user, path, ifmatch: string): ref Httpd->Response;
+}
+```
+
+### 8.7 `caldav.m` (client)
+
+The client used by `calsync` and by the tests.  It is not in the
+server's request path.
 
 ```limbo
 Caldav: module
 {
 	PATH: con "/dis/lib/caldav.dis";
 
-	Collection: adt {
-		name:	string;
-		url:	string;		# collection URL, trailing /
-		key:	string;		# factotum tag
-	};
+	Collection: adt { name, url, key: string; };
 	Cred: adt { user, pass: string; };
 	Change: adt { href, etag: string; deleted: int; };
 	Item: adt { href, etag: string; data: array of byte; };
@@ -723,7 +1127,6 @@ Caldav: module
 
 	Client: adt {
 		col:	ref Collection;
-
 		discover:	fn(c: self ref Client): (string, string);
 		calendars:	fn(c: self ref Client): (array of ref Info, string);
 		query:		fn(c: self ref Client, comp: string): (array of ref Change, string);
@@ -734,74 +1137,19 @@ Caldav: module
 				   ifmatch: string): (string, string);
 		delete:		fn(c: self ref Client, href, ifmatch: string): string;
 	};
-
 	open:	fn(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string);
-
-	# error classes, not HTTP status codes
 	Eok, Eoffline, Eauth, Econflict, Eparse, Eproto, Estorage: con iota;
 	errclass: fn(err: string): int;
 }
 ```
 
-`query` sends `calendar-query` for `VEVENT` or `VTODO` with
-`getetag` and no time range, returning hrefs and ETags.  `multiget`
-batches bodies.  `sync` sends `sync-collection` with the token and
-returns deletions as `Change.deleted = 1`.  `put`'s `ifmatch` is the
-header value: `*` means `If-None-Match: *` for a create; any other
-value is sent as `If-Match`.  `delete` always takes an `If-Match`
-value.  Status codes are mapped to the error classes; the text keeps
-the server's reason.
+`put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
+for create; anything else is `If-Match`.
 
-### 6.4 `caldev.m`
+### 8.8 `xmlutil.m`
 
-The store and view API shared by the server and `calsync`.  This is
-not the 9P protocol; it is the file-level model the protocol serves.
-
-```limbo
-Caldev: module
-{
-	PATH: con "/dis/lib/caldev.dis";
-
-	KEvent, KTask: con iota;
-
-	Store: adt {
-		root:	string;
-	};
-
-	open:	fn(root: string): (ref Store, string);
-	reload:	fn(s: ref Store): string;
-	rev:	fn(s: ref Store): big;
-	objects:fn(s: ref Store, kind: int): array of string;
-	read:	fn(s: ref Store, kind: int, uid: string): (array of byte, string);
-	write:	fn(s: ref Store, kind: int, uid: string,
-		   data: array of byte, create: int): string;
-	remove:	fn(s: ref Store, kind: int, uid: string): string;
-
-	index:	fn(s: ref Store): array of byte;		# calendar/index
-	day:	fn(s: ref Store, date: string): array of byte;	# calendar/<date>
-	status:	fn(s: ref Store): string;			# calendar.status
-	dayjson:fn(s: ref Store, date: string): array of byte;	# day/<date>
-	range:	fn(s: ref Store, from, to: string): array of byte;
-	taskindex: fn(s: ref Store): array of byte;
-}
-```
-
-The store maintains a parsed object index and a per-object expansion
-cache.  `reload` re-reads changed files (by `mtime` and size, or all
-if `sync/objects.rev` moved).  The view functions use the configured
-zone and window.
-
-`calsync` writes `sync/`, `outbox/`, `conflict/` and `rejected/`
-directly (they are its files), and calls `Caldev.write`/`remove` for
-`objects/` so validation and naming are shared.  It bumps
-`sync/objects.rev` after a committed batch; `caldev` reloads on its
-next access.
-
-### 6.5 `xmlutil.m`
-
-A small, strict, namespace-aware XML tree parser and writer for DAV
-responses and requests.  It exists because the verified `Xml` module
-is not sufficient (§7.2).
+Strict, namespace-aware XML tree parser and writer.  `Xml` is
+insufficient (§9.2), so this is ours.
 
 ```limbo
 Xmlutil: module
@@ -809,617 +1157,594 @@ Xmlutil: module
 	PATH: con "/dis/lib/xmlutil.dis";
 
 	Node: adt {
-		ns:	string;		# namespace URI, "" for none
-		name:	string;		# local name
+		ns, name:	string;
 		attrs:	list of (string, string);	# (ns|name, value)
 		kids:	list of ref Node;
 		text:	string;
 	};
-
 	parse:	fn(data: array of byte, maxdepth, maxnodes: int): (ref Node, string);
 	find:	fn(n: ref Node, ns, name: string): ref Node;
 	findall:fn(n: ref Node, ns, name: string): list of ref Node;
 	textof:	fn(n: ref Node): string;
 	esc:	fn(s: string): string;
-	elem:	fn(ns, name: string,
-		   attrs: list of (string, string),
+	elem:	fn(ns, name: string, attrs: list of (string, string),
 		   kids: list of string): string;
 	doc:	fn(root: string): string;
 }
 ```
 
-Limits: 8 MB input, depth 64, 100,000 nodes.  DOCTYPE with an
-internal subset is rejected (no external entity expansion, no XXE).
-Numeric character references are encoded to UTF-8, not to one byte.
-Namespace prefixes are resolved from `xmlns`/`xmlns:p` with a stack;
-an unbound prefix is an error.  The writer emits namespace
-declarations at the root and escapes text and attributes.
+Limits: 8 MiB input, depth 64, 100,000 nodes.  DOCTYPE with an internal
+subset is rejected (no external entities, no XXE).  Numeric character
+references are encoded to UTF-8, not one byte.  Unbound prefixes are
+errors.  The writer declares namespaces at the root and escapes text
+and attributes.
 
-### 6.6 Why no separate `http.m`
+### 8.9 `authhttp.m`
 
-`webclient` already is the HTTP/HTTPS client: arbitrary method,
-caller headers, body, redirects, deadlines, size caps
-(`module/webclient.m:84-113`).  A second module would only wrap it.
-`caldav` adds the DAV request bodies, auth, href resolution and
-response parsing.  That is the right seam.
+HTTP Basic/Digest verification through the local authsrv.  Isolated so
+both the server and tests use one verifier.
+
+```limbo
+Authhttp: module
+{
+	PATH: con "/dis/lib/authhttp.dis";
+
+	Result: adt { user, err: string; };
+
+	init:	fn(authsrvaddr: string): string;
+	# header is the Authorization value
+	authorize: fn(header, method, uri: string): Result;
+	# Digest SHA-256, Digest MD5, Basic
+	challenge: fn(): list of (string, string);
+}
+```
+
+`authorize` parses Basic or Digest, checks realm/URI/method and the
+nonce/nc replay window, and calls `Authsrv` for `userpasswd` or
+`digest`.  It never reads keyfs and never sees an HA1.  The Basic
+credential is used for the call and not persisted or logged; the
+verified `(user, hash(Authorization))` cache lives here.  A missing
+authsrv or a denied check is an error; there is no fallback.
+
+### 8.10 `styxauth.m`
+
+The authenticated 9P listener used by `caldev -l`.
+
+```limbo
+Styxauth: module
+{
+	PATH: con "/dis/lib/styxauth.dis";
+
+	Handler: adt {
+		# serve one authenticated connection; user is the
+		# authenticated id, or nil under -A
+		serve: fn(fd: ref Sys->FD, user: string): string;
+	};
+
+	init:	fn(keyfile: string, algs: list of string, auth: int): string;
+	listen:	fn(addr: string, h: ref Handler): string;
+}
+```
+
+`init` loads the server key with `Auth->keyfile`/`Auth->key`; `listen`
+announces, accepts, runs `Auth->server` (`.ref/module/security.m:123`,
+`.ref/appl/lib/auth.b:83`) with `setid` when hostowner, and calls
+`Handler.serve` on the authenticated fd.  The handler gets the
+authenticated user from `/dev/user`; the client's `Tattach.uname` is
+ignored.  `auth=0` is the loopback `-A` test mode.
+
+### 8.11 `caldev9p.m`
+
+The client side of the 9P transport, used by `calsync` and the
+two-machine test.
+
+```limbo
+Caldev9p: module
+{
+	PATH: con "/dis/lib/caldev9p.dis";
+
+	Mount: adt {
+		addr, keyspec, alg: string;
+		auth:	int;		# 0: no Auth, loopback tests
+	};
+	mount:	fn(m: ref Mount, mntpt: string): string;
+	unmount: fn(mntpt: string): string;
+}
+```
+
+`mount` dials, and with `auth` calls `Auth->key(keyspec)` and
+`Auth->client(alg, ai, fd)` (`.ref/module/security.m:123`,
+`.ref/appl/lib/auth.b:416`) before `sys->mount`.  The mounted tree is
+the remote `caldev`; reads/writes go through the remote validation and
+store lock exactly as local ones.
+
+### 8.12 `authsrv.m` (new, small)
+
+The local check service calsrv uses; the service is the smallest
+addition because `.ref` has no userpass RPC (§6.7).
+
+```limbo
+Authsrv: module
+{
+	PATH: con "/dis/lib/authsrv.dis";
+
+	Ok, Deny, Stale, Throttled: con iota;
+	Reply: adt { status: int; version: big; why: string; };
+
+	init:	fn(addr: string): string;
+	userpasswd: fn(user: string, password: array of byte): Reply;
+	digest:	fn(user, realm, alg, nonce, nc, cnonce, qop,
+		   method, uri, response: string): Reply;
+}
+```
+
+`userpasswd` computes `Login->secret(user, password)` and compares with
+the keyfs secret via `Login->same`; `digest` looks up the HA1 for
+`realm`/`alg` and verifies the RFC 7616 response.  Both run inside the
+auth server; neither returns a secret or HA1.  The service runs as the
+keyfs owner (host owner), like `logind`, so keyfs serves it all
+accounts (`.ref/appl/cmd/auth/keyfs.b:327-333`); calsrv never mounts
+keyfs.  It is local (9P, no network) and rate-limits with
+`Login->charge`/`cleared`.
 
 ---
 
-## 7. infernode facilities: verified, used, missing
+## 9. Infernode facilities: verified, used, missing
 
-Paths are the infernode tree's (`/home/scott/Repo/infernode-amd64/...`).
-The read-only copies inspected for this design are
-`.ref/module/...` and `.ref/appl/...`; installed modules were checked
-in `.ref/infernode-bin/dis/...`.
+All cited paths are under `.ref/`.
 
-### 7.1 Verified and used
+### 9.1 Verified and used
 
 | Facility | Interface | Implementation | Installed | Use |
 |---|---|---|---|---|
-| Styx protocol | `module/styx.m` | `appl/lib/styx.b` | `dis/lib/styx.dis` | Tmsg/Rmsg, `IOHDRSZ`, msize |
-| Styx server | `module/styxservers.m:1-113` | `appl/lib/styxservers.b` | `dis/lib/styxservers.dis` | fids, Navigator, walk/stat/readdir, `canwrite`, `Enotfound`, `Eperm` |
-| HTTP client | `module/webclient.m:84-113` | `appl/lib/webclient.b` | `dis/lib/webclient.dis` | `requestbounded` for PROPFIND/REPORT/PUT/DELETE; deadlines `:58-71`; `tlsdial` `:118-125` |
-| TLS | `module/tls.m:165-196` | `appl/lib/crypt/tls.b` | `dis/lib/crypt/tls.dis` | TLS 1.2/1.3 client, certificate verification; roots `/lib/certs` (`appl/lib/crypt/x509.b:197-231`) |
-| JSON | `module/json.m:1-50` | `appl/lib/json.b` | `dis/lib/json.dis` | parse/validate `day/` and `range/` in tests; `JValue.Int` is `big` (`:14`) |
-| Factotum | `module/factotum.m:22-33` | `appl/lib/factotum.b:284-302` | `dis/lib/factotum.dis` | `getuserpasswd(keyspec)` returns user/password |
-| Keyring | `module/keyring.m:176-198` | C builtin `$Keyring` | built in | MD5/SHA-256 for Digest and ETag fallback hashes |
-| Base64 | `module/encoding.m:3-8` | `appl/lib/encoding/base64.b` | `dis/lib/encoding/base64.dis` | HTTP Basic |
-| URL | `module/url.m:13-33` | `appl/lib/url.b` | `dis/lib/url.dis` | resolve hrefs against the collection URL |
-| Bufio/String/Args | `module/bufio.m`, `module/string.m`, `module/arg.m` | lib | `dis/lib/...` | whole-file reads, splitting, command args |
-| Sorting | `module/sort.m` | `appl/lib/sort.b` | `dis/lib/sort.dis` | instance ordering |
-| Timers | `module/timers.m:1-17` | `appl/lib/timers.b` | `dis/lib/timers.dis` | retry scheduling in `calsync` (if it loops) |
-| Tests | `module/testing.m:1-80` | `appl/lib/testing.b` | `dis/lib/testing.dis` | assertions, summary |
-| Test runner | — | `appl/cmd/limbtest.b:200-260` | `dis/limbtest.dis` | discovers and runs `*_test.dis`, non-zero on failure |
+| TCP listener | `.ref/module/sys.m:121,141` | emu | built in | `sys->announce`, `sys->listen`, `Connection` (`.ref/module/sys.m:52`) |
+| Listener pattern | `.ref/appl/cmd/listen.b:233-250,366` | same | same | accept loop, per-source slots |
+| Deadlines | `.ref/appl/cmd/listen.b:434-459` | same | same | watchdog + `/prog/<pid>/ctl` kill |
+| TLS server | `.ref/module/tls.m:152-183` | `.ref/appl/lib/crypt/tls.b` | `.ref/infernode-bin/dis/lib/crypt/tls.dis` | HTTPS, TLS 1.3, P-256 cert, ALPN |
+| 9P auth | `.ref/module/security.m:121-130` | `.ref/appl/lib/auth.b:83,416` | `.ref/infernode-bin/dis/lib/auth.dis` | `Auth->server`/`client`, Keyring certificates, authenticated Styx |
+| Keyfile | `.ref/appl/cmd/auth/createsignerkey.b` | same | `.ref/infernode-bin/dis/auth/createsignerkey.dis` | server key for `caldev -l` |
+| Factotum pass key | `.ref/appl/cmd/auth/factotum/proto/pass.b:17-30` | `.ref/appl/cmd/auth/factotum/factotum.b` | `.ref/infernode-bin/dis/lib/factotum.dis` | `calsync` outbound only |
+| Keyfs secret | `.ref/appl/cmd/auth/keyfs.b:33-53,790-860` | same | `.ref/infernode-bin/dis/auth/keyfs.dis` | system account secret (not read by calsrv) |
+| Login secret | `.ref/module/security.m:54-87` | `.ref/appl/lib/login.b:450-520` | `.ref/infernode-bin/dis/lib/login.dis` | authsrv check; `same` compare |
+| Logind key read | `.ref/appl/cmd/auth/logind.b:511` | same | `.ref/infernode-bin/dis/auth/logind.dis` | pattern for reading `/mnt/keys/<user>/secret` |
+| Keyring | `.ref/module/keyring.m:176-198` | C builtin `$Keyring` | built in | SHA-256 ETags |
+| Base64 | `.ref/module/encoding.m:3-8` | `.ref/appl/lib/encoding/base64.b` | `.ref/infernode-bin/dis/lib/encoding/base64.dis` | Basic auth |
+| URL | `.ref/module/url.m:13-33` | `.ref/appl/lib/url.b` | `.ref/infernode-bin/dis/lib/url.dis` | request target, hrefs |
+| Styx server | `.ref/module/styxservers.m:1-113` | `.ref/appl/lib/styxservers.b` | `.ref/infernode-bin/dis/lib/styxservers.dis` | `caldev` |
+| JSON | `.ref/module/json.m:1-50` | `.ref/appl/lib/json.b` | `.ref/infernode-bin/dis/lib/json.dis` | `day/`/`range/` parse/validate in tests |
+| Testing | `.ref/module/testing.m:1-80` | `.ref/appl/lib/testing.b` | `.ref/infernode-bin/dis/lib/testing.dis` | assertions |
+| Test runner | `.ref/appl/cmd/limbtest.b:200-260` | same | `.ref/infernode-bin/dis/limbtest.dis` | `*_test.dis`, non-zero on failure |
 
-### 7.2 Missing, and how each is filled
+### 9.2 Missing, and how each is filled
 
-1. **iCalendar.**  No parser, recurrence engine or serializer anywhere
-   in `module/` or `appl/` (searched for `VEVENT`, `iCalendar`,
-   `RRULE`; only the `calendar9p` scaffold and an RFC 3339 mention).
-   Fill: `icalendar.m`/`.b` (§6.1).
+1. **HTTP server.**  No server in `.ref`: `module/web.m` is
+   `readurl`/`posturl`, `appl/lib/web.b` is a client, `appl/cmd/webfs.b`
+   is a client filesystem, `webclient` is a client.  Fill:
+   `httpd.m`/`.b` (§5).
 
-2. **CalDAV.**  `appl/cmd/calendar9p.b` is a scaffold: it creates
-   accounts and a `/ctl`, but its own comments say the CalDAV wiring
-   is a "next pass" (`:22-30`, `:594-680`), and it has no HTTP,
-   factotum or XML code.  Fill: `caldav.m`/`.b` (§6.3).
+2. **CalDAV/WebDAV server.**  `.ref/appl/cmd/calendar9p.b` is a
+   scaffold; its own comments say the CalDAV wiring is a "next pass"
+   (`.ref/appl/cmd/calendar9p.b:22-30`,
+   `.ref/appl/cmd/calendar9p.b:594-680`), and it has no HTTP, auth or
+   XML.  Fill: `webdav.m` + `calsrv.m` (§6, §8).
 
-3. **Time zones.**  There is no IANA tzdata and no zone parser.
-   `daytime` reads `/env/timezone` or `/locale/timezone` and supports
-   one standard offset, one DST offset and a fixed list of DST
-   intervals (`appl/lib/daytime.b:216-262`); the emu root has no
-   `/locale` at all.  Fill: ship `lib/tzdata` and `tz.m`/`.b` (§8).
+3. **iCalendar.**  No parser, recurrence engine or serializer in
+   `.ref/module` or `.ref/appl` (searched `VEVENT`, `iCalendar`,
+   `RRULE`; only the scaffold and an RFC 3339 mention).  Fill:
+   `icalendar.m`/`.b` (§8.1).
 
-4. **XML namespaces, tree, writer, XXE safety.**  `module/xml.m` is a
-   pull parser with `Item.Tag`/`Text` and `Parser.next/up/down`
-   (`:3-79`).  It has:
-   - no namespace resolution — `Attribute` is just name/value
-     (`module/xml.m:33-43`);
-   - no writer — the interface has no output function;
-   - no empty-element distinction — `Start` and `Empty` both become
-     `Item.Tag` (`appl/lib/xml.b:140-160`), so `<D:collection/>` and
-     `<D:collection>` are indistinguishable;
-   - numeric character references decoded to one byte, truncating
-     anything above U+00FF (`appl/lib/xml.b:592-601`).
+4. **Time zones.**  No IANA tzdata, no zone parser.  `daytime` reads
+   `/env/timezone` or `/locale/timezone` and supports one standard
+   offset, one DST offset and fixed DST intervals
+   (`.ref/appl/lib/daytime.b:216-262`); the emu root has no `/locale`.
+   Fill: `lib/tzdata` + `tz.m` (§10).  The tzdata source itself is
+   **not** in `.ref` (report: no `/lib/tzdata`, no zoneinfo tree).
 
-   These are fatal for WebDAV (namespaces and empty properties are
-   everywhere).  Fill: `xmlutil.m`/`.b` (§6.5), a strict tree parser
-   with limits and a writer.  We do not use `Xml` for DAV.
+5. **XML namespaces, tree, writer, XXE safety.**  `module/xml.m` is a
+   pull parser (`:3-79`) with no namespace resolution (`:33-43`), no
+   writer, no empty-element distinction (`Start` and `Empty` both
+   become `Item.Tag`, `.ref/appl/lib/xml.b:140-160`), and numeric
+   entity decoding to one byte (`.ref/appl/lib/xml.b:592-601`).  Fill:
+   `xmlutil.m`/`.b` (§8.8).
 
-5. **HTTP authentication.**  `webclient` sends exactly the headers it
-   is given; there is no `Authorization` handling and no 401 retry
-   (searched `appl/lib/webclient.b`).  Fill: `caldav` builds Basic and
-   Digest headers from a factotum key and retries once (§10).
+6. **HTTP auth and HA1.**  Client-side `webclient` has no
+   `Authorization` handling.  `.ref` has no `auth_userpasswd` RPC (see
+   §6.7): `logind` is a signer, `keysrv` only changes secrets, and
+   keyfs has no check operation or HA1 field.  Fill: the small
+   `authsrv` check service (§8.12) plus the encrypted CalDAV HA1 block
+   in the keyfs user record, written by `auth/passwd`/`changelogin`;
+   calsrv uses only `authhttp`/`authsrv`.
 
-6. **No redirect control.**  `webclient` follows 301/302/303/307/308
-   and changes to GET only for 303 or POST+301/302
-   (`appl/lib/webclient.b:634-655`).  For DAV this is acceptable
-   after discovery because we use canonical hrefs, but a redirected
-   PUT could land elsewhere.  Fill: compare `Response.url` with the
-   requested URL; log a warning and refuse to apply a redirected
-   write.  (There is no "no redirect" flag to set.)
+7. **No rename-over-existing.**  `Sys` has no call that renames over a
+   target (`.ref/module/sys.m:127-163`); `mv` removes then `wstat`s
+   (`.ref/appl/cmd/mv.b:96-100`).  Fill: append-only immutable objects
+   + log (§3.2), no rename for objects; small files use temp +
+   `fwstat` + `wstat`.
 
-7. **No rename-over-existing.**  `Sys` has no call that renames over
-   an existing target (`module/sys.m:127-163`); `mv` removes the
-   target then `wstat`s the name (`appl/cmd/mv.b:96-100`).  Fill:
-   temp+`fwstat`+`wstat` with a journal, and in-memory views (§5.4).
-   No atomic-overwrite promise is made.
-
-8. **No process spawn from Limbo.**  `Sys` has no fork/exec; `Sh.run`
-   loads and runs in the same VM (`module/sh.m`).  Fill: `caldev` and
-   `calsync` are separate programs started by the namespace owner or
-   `localcron`; `ctl sync` queues a request (§3.2, open question 3).
+8. **No process spawn from Limbo.**  `Sys` has no fork/exec
+   (`.ref/module/sys.m:121-162`).  Fill: `calsrv`, `caldev`,
+   `calsync` are launched by the namespace owner/rc/`localcron`;
+   `httpd` uses `spawn` for connection Progs, not OS processes.
 
 9. **No time arithmetic in `daytime` for our range.**  `Daytime.Tm`
-   uses `int` epoch seconds and `tm2epoch` returns `int`
-   (`module/daytime.m:5-16`, `:45-52`), with the documented Y2038
-   wrap (`module/rfc3339.m:34-40`).  Fill: civil-date math in `tz.m`
-   with `big`; `daytime` is not used for calendar time.
+   uses `int` epoch and `tm2epoch` returns `int`
+   (`.ref/module/daytime.m:5-16,45-52`), with the Y2038 caveat
+   (`.ref/module/rfc3339.m:34-40`).  Fill: `big` civil-date math in
+   `tz.m`.
 
-10. **No tzdata build tool.**  Fill: `tools/mktzdata.py` (host-only,
-    maintainer-only) and a checked-in `lib/tzdata` (§8).
+10. **No tzdata build tool.**  Fill: `tools/mktzdata.py` and a
+    checked-in `lib/tzdata` (§10).  The IANA source is an input, not
+    in `.ref`.
+
+11. **No scheduling.**  RFC 6638 is not implemented; §6.9.  Clients
+    that require it are out of scope.
 
 ---
 
-## 8. Time zones
+## 10. Time zones
 
-### 8.1 Source and compile
+### 10.1 Source and compile
 
-Source is an IANA `tzdata` release tarball (this machine has
-**2026e**, `/usr/share/zoneinfo/tzdata.zi:1`).  The build is:
+Source is an IANA `tzdata` release tarball plus `zic` and Python 3 for
+the converter.  **None is present in `.ref/`**: `.ref/infernode-bin`
+has no `/lib/tzdata`, no `/locale/timezone` and no zoneinfo tree.
+The build is maintainer-only:
 
 ```
 zic -b slim -d build/tzif <tzdata source files>
 tools/mktzdata.py build/tzif lib/tzdata lib/tzdata.version
 ```
 
-`zic` is run on the host at maintainer time, not at Inferno build
-time and never at runtime.  `tools/mktzdata.py` reads the TZif v2/v3
-blocks (64-bit transitions), keeps transitions from 1900 through the
-last one, and appends the TZif POSIX tail string.  The output is
-committed, so an ordinary `mk` needs neither Python nor `zic`.
+`zic` runs on the host, never at runtime.  `tools/mktzdata.py` reads
+the TZif v2/v3 blocks, keeps transitions from 1900, and appends the
+TZif POSIX tail.  The output is committed; an ordinary `mk` needs
+neither Python nor `zic`.
 
-### 8.2 On-disk form
+### 10.2 On-disk form
 
-One file, `/lib/tzdata`, big-endian, with an index and per-zone
-blobs:
+One file, `/lib/tzdata`, big-endian:
 
 ```
 "TZDB"
-version      16 bytes, NUL padded ("2026e")
+version      16 bytes, NUL padded (from lib/tzdata.version)
 nzones       uint32
 indexoff     uint32
-
-index at indexoff:
-  nzones x { namelen u16, name bytes, off u32, len u32 }
-
-zone blob:
-  ntrans     uint32
-  flags      uint32          # bit 0: POSIX tail present
-  ntrans x { at int64, off int32, isdst u8, abbrlen u8, abbr }
-  tail       int32 off, u8 isdst, u8 abbrlen, abbr,
-             u16 tzlen, POSIX TZ string
+index: nzones x { namelen u16, name bytes, off u32, len u32 }
+zone:  ntrans u32, flags u32,
+       ntrans x { at int64, off int32, isdst u8, abbrlen u8, abbr },
+       tail int32 off, u8 isdst, u8 abbrlen, abbr, u16 tzlen, POSIX TZ
 ```
 
-`at` is UTC seconds, `off` is seconds east of UTC.  The first
-transition is the zone's state at the start of its history.  The tail
-covers dates after the last explicit transition:
-`M3.2.0/2,M11.1.0/2` style rules, plus `J<n>` and `n` forms, are
-evaluated by `tz.b`.
+`at` is UTC seconds; `off` is seconds east.  The first transition is
+the initial state.  The tail (`M3.2.0/2,M11.1.0/2`, `J<n>`, `n`) covers
+dates after the last explicit transition.  `tz.b` reads the index at
+first use (about 40 bytes per zone) and `pread`s a zone blob on
+demand, caching 32 zones.  One file rather than hundreds of small
+files because a 9P filesystem with many small files is slow to walk.
 
-`tz.b` reads the index at first use (about 18 KB) and `pread`s a zone
-blob on demand, caching 32 zones.  It never maps or loads the whole
-file.
+### 10.3 Size, update, verification
 
-One file rather than 454 files under `/lib/tzdata/`: a 9P filesystem
-with 454 small files is slow to walk, and a single `pread`-able blob
-is simpler to install.
+- No tzdata is present under `.ref/`, so no size is measured here.
+  Budget **1–1.5 MB** for the full IANA set; record the actual size in
+  the commit message when generated.  It is checked-in data, not a
+  build artifact.
+- Update: obtain the IANA release (not in this repository), run the
+  two commands, update `lib/tzdata.version`, run `mk tzcheck`, commit.
+- `mk tzcheck` checks: `America/New_York` at 2026-01-15T12:00Z
+  (-05:00) and 2026-07-15T12:00Z (-04:00); the 2026-03-08 and
+  2026-11-01 transitions; `Australia/Sydney` April/October;
+  `Australia/Lord_Howe` 30-minute shift; `Europe/Berlin`; a 2101 date
+  that uses the POSIX tail.
 
-### 8.3 Update, size and verification
+### 10.4 `VTIMEZONE` first, shipped data second
 
-- Update: unpack the new IANA release, run the two commands above,
-  update `lib/tzdata.version`, run `mk tzcheck`, commit both.
-- Size: the host's 2026e TZif set is **454 files, 646,395 bytes
-  (0.62 MiB)** excluding `right/` and `posix/` (measured with `find`
-  on `/usr/share/zoneinfo`).  Our blob keeps the same transitions
-  plus abbreviations, so budget **1–1.5 MB**; it is a checked-in data
-  file, not a build artifact that must be regenerated.
-- `mk tzcheck` verifies a fixed table: `America/New_York` at
-  2026-01-15T12:00Z = -05:00 and 2026-07-15T12:00Z = -04:00; the
-  2026-03-08 and 2026-11-01 transitions; `Australia/Sydney` on its
-  April/October transitions; `Australia/Lord_Howe`'s 30-minute shift;
-  `Europe/Berlin`; and a 2101 date that must use the POSIX tail.
+For a `TZID`: (1) a matching `VTIMEZONE` in the object wins
+(RFC 5545 §3.6.5); (2) else `/lib/tzdata` (strip a leading `/`);
+(3) empty `TZID` (floating) uses the display zone; (4) else UTC,
+keep the `TZID`, mark `tz=unknown`, log once.
 
-### 8.4 `VTIMEZONE` first, shipped data second
+Floating times are displayed in the configured zone but never rewritten.
 
-For a `TZID`:
+### 10.5 DST policies
 
-1. If the object contains a matching `VTIMEZONE`, build the zone from
-   its `STANDARD`/`DAYLIGHT` observances (including their `RRULE`s).
-   The object is authoritative (RFC 5545 §3.6.5).
-2. Else load the same name from `/lib/tzdata` (strip a leading `/`).
-3. Else use the configured display zone if the `TZID` is empty
-   (floating time).
-4. Else use UTC for computation, keep the `TZID` in the object, mark
-   the instance `tz=unknown` in `day/` and log once per name.
-
-Floating times are interpreted in the configured display zone for
-views (a wall calendar has one observer), but are never rewritten in
-the object.
-
-### 8.5 DST policies (tested, not assumed)
-
-- **Spring forward, nonexistent local time:** use the offset before
-  the gap.  02:30 on the gap day resolves to the instant displayed as
-  03:30.  The displayed local label is the resolved time.
-- **Fall back, ambiguous local time:** `fold=0` (the first, DST
-  occurrence) for a start; an end keeps the start's fold when it falls
-  in the repeated hour, so a one-hour event does not become two.
-- **All-day:** local date, not UTC midnight.  `DTEND` is exclusive.
-- **Day boundaries:** computed with `local2utc(date, 00:00)` and the
-  next date's 00:00; on zones that shift at midnight, the first valid
-  instant is used.  A spring-forward day is 23 hours, a fall-back day
-  25; `days` in the JSON view is computed from the actual instants.
+- Spring forward, nonexistent local time: use the offset before the
+  gap; `02:30` resolves to the instant displayed as `03:30`.
+- Fall back, ambiguous: `fold=0` (first, DST) for a start; an end keeps
+  the start's fold in the repeated hour.
+- All-day: local date; `DTEND` exclusive.
+- Day boundaries from actual instants (23/25-hour days).
 
 ---
 
-## 9. Sync
+## 11. iCalendar core
 
-### 9.1 Discovery
+The RFC 5545 work is as specified in §8.1.  The server adds one
+requirement: `calendar-query` time-range filtering must be correct for
+recurring masters, and `C:expand` must produce the occurrence set.
+The same `Icalendar.expand` engine is used for the 9P views and
+`REPORT`, so the tile and the clients cannot disagree.
 
-1. `PROPFIND` `Depth: 0` on the configured URL for
-   `D:current-user-principal`; follow the href.
-2. `PROPFIND` `Depth: 0` on the principal for
-   `C:calendar-home-set`.
-3. `PROPFIND` `Depth: 1` on the home for `D:resourcetype`,
-   `D:displayname`, `C:supported-calendar-component-set`,
-   `CS:getctag` and `D:sync-token`.
-
-Namespace URIs: `DAV:`, `urn:ietf:params:xml:ns:caldav`,
-`http://calendarserver.org/ns/`.  A collection that does not advertise
-`VEVENT` (or `VTODO` for `tasks/`) is skipped with a log line.
-
-### 9.2 Full pull
-
-No token, or token invalid:
-
-1. `REPORT calendar-query` with `Depth: 1`, `D:getetag`, and a
-   `C:comp-filter` for `VCALENDAR`/`VEVENT` (or `VTODO`), **without**
-   a `C:time-range`.  A time-range would drop masters whose `DTSTART`
-   is outside the range but whose recurrences are inside, and servers
-   disagree about that edge.
-2. Compare href+ETag with the stored map.  Unchanged ETags skip the
-   body; new/changed hrefs go to `calendar-multiget` in batches of 50
-   hrefs or 4 MB.
-3. Deletions in a full pull are hrefs in the stored map that the
-   report did not return (the collection is the authority).
-
-### 9.3 Incremental pull
-
-With a token:
-
-```
-REPORT sync-collection  Depth: 1
-  <D:sync-token>...</D:sync-token>
-  <D:sync-level>1</D:sync-level>
-  <D:prop><D:getetag/></D:prop>
-```
-
-- `D:response` with `D:status` `404` (or a `D:propstat` 404) is a
-  delete.
-- Other responses give href + ETag; bodies come from
-  `calendar-multiget`.
-- The new `D:sync-token` at the end of the multistatus replaces the
-  stored one **only after** all bodies are staged and committed.
-- A `403` with `<D:error><D:valid-sync-token/></D:error>` (Radicale
-  does this, `radicale/app/report.py:388-391`) clears the token and
-  falls back to §9.2.  The tree is not touched by the failed attempt.
-
-### 9.4 ETag fallback
-
-Every synced object records the ETag the server gave, plus the
-SHA-256 of the stored bytes (`Keyring->sha256`).
-
-- If a server returns ETags, they are the comparison key.
-- If it returns none, the hash is the comparison key: a `calendar-query`
-  lists hrefs, `calendar-multiget` fetches, and an unchanged hash
-  skips the rewrite.
-- If neither ETag nor a stable body hash is available (a server that
-  rewrites `DTSTAMP` on every GET), every pull fetches every body;
-  correctness is preserved, and `sync/log` says `no-etag`.
-- A weak ETag cannot be sent in `If-Match` (RFC 7232).  If the only
-  ETag is weak, pushes use `If-Match: *` (existence only) and log
-  `weak-etag`; if `Last-Modified` is available it is used with
-  `If-Unmodified-Since` instead.  This is a known, reported reduction
-  in conflict detection, not a silent one.
-
-### 9.5 Push and `If-Match`
-
-- Create: `PUT` with `If-None-Match: *`.
-- Edit: `PUT` with `If-Match: <base ETag>`.
-- Delete: `DELETE` with `If-Match: <base ETag>`.
-- `Content-Type: text/calendar; charset=utf-8`.
-- The body is the exact bytes in `outbox/<uid>.ics`; no re-serialization.
-- `201`/`204` on PUT: store the response `ETag` if present, else
-  re-`GET` the href for the new ETag.  `200`/`204` on DELETE: remove
-  the object and the state entry.
-- `412` → §5.5.  `409` → conflict/missing parent.  `401` → §10.
-  `403` without `valid-sync-token` → `auth`/`proto`, no retry storm.
-
-### 9.6 Batching and limits
-
-`webclient` caps a response at 64 MB (`module/webclient.m:9`) and
-`requestbounded` takes its own `maxbody`.  We use 8 MB for a
-multistatus and 2 MB for one `.ics`, and 50 hrefs per multiget.
-A body over the cap is a `parse`/`storage` error for that href,
-not a truncated object.
-
-`requestpublic` resolves and dials only validated public IPv4
-destinations (`module/webclient.m:86-89`), so the loopback tests use
-`requestbounded(..., public=0, ...)`.  Production URLs use the same
-call with `public=0`; the "public" mode is for fetching untrusted
-links, not for a configured calendar server.
-
-### 9.7 ctag and token state
-
-`getctag` is a cheap dirty check.  If the ctag is unchanged and the
-outbox is empty, the run is a no-op (logged as `unchanged`).  If the
-server has no ctag, the sync token is the check; if neither, run the
-report every time.  The ctag is never used to decide deletions; only
-the report or a full query is.
-
-### 9.8 Radicale specifics (the version in `.ref/radicale` is 3.9.2.dev)
-
-- Token form is `http://radicale.org/ns/sync/<name>`
-  (`radicale/storage/multifilesystem/sync.py:36,67`); treat it as
-  opaque.
-- Invalid/expired token: `403` + `valid-sync-token`
-  (`radicale/app/report.py:388-391`).
-- Token age is `storage.max_sync_token_age`, default 30 days
-  (`radicale/config.py:596-599`); setting it to 0 forces a full sync.
-- `auth type = none` is the default config
-  (`radicale/config:223`), which is what the loopback tests use.
+Conformance tests (§13.1) cover `DAILY`/`WEEKLY`/`MONTHLY`/`YEARLY`,
+`INTERVAL`, `BYDAY` ordinals, negative `BYMONTHDAY`, `BYSETPOS`,
+`BYMONTH`, `BYYEARDAY`, `BYWEEKNO`, `WKST`, `UNTIL`/`COUNT`,
+`RDATE`/`EXDATE`, `RECURRENCE-ID`, all-day, floating, UTC and `TZID`
+forms, DST gaps/overlaps, `VTIMEZONE`, and the instance cap.
 
 ---
 
-## 10. Credentials and TLS
+## 12. `calsync`: import and federation
 
-- The account is a factotum key, never a file in the tree:
+`calsync` is a separate command, never in the serving path.  It has
+two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
+`caldev` (`caldev9p.m`).
 
-```
-key proto=pass service=caldav tag=family server=dav.example user=scott !password=...
-```
+- **Import (default):** pull a remote collection into a local
+  collection, one-way.  The remote is either a CalDAV collection
+  (HTTP) or a remote `caldev` tree mounted over 9P; remote href/ETag
+  stored under `federation/<name>/`.  Local objects are created through
+  `Caldev.write` with the remote UID, preserving bytes and unknown
+  properties.  If a local object with the same UID already exists and
+  differs, the import stages both under `federation/conflict/` and
+  does not overwrite.  A remote delete is not propagated by default; a
+  configurable `mirror=1` removes local objects that the remote
+  deleted, reported in `federation/log`.
+- **Federation (opt-in):** two-way for a named collection, push local
+  changes and pull remote changes.  Over HTTP, a `412` is a conflict.
+  Over 9P, the writer takes `<uid>.lock` with `OEXCL`, re-reads
+  `<uid>.etag`, and only writes if it still matches its base; a
+  mismatch is the same conflict.  Both bodies are kept under
+  `federation/conflict/`, never merged; `calsync` logs it and leaves
+  resolution to `ctl`/the admin.
+- **9P mount:** `caldev9p.m` dials, authenticates with `Auth->client`
+  and a key/cert (`keyspec`), and mounts the remote tree at
+  `/mnt/caldev/<name>`.  It reads `calendars/.../<uid>.ics` and
+  `<uid>.etag`, and writes through the remote's normal 9P path, so
+  the remote validation, store lock and log all apply.  `-A` no-auth
+  is only for loopback tests.
+- **Credentials:** HTTP uses a factotum key
+  `proto=pass service=caldav tag=<name> role=client`, read with
+  `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`).  For 9P,
+  the key/cert is named by `keyspec` and loaded with `Auth->key`
+  (`.ref/module/security.m:121-130`).  No secret in the store.
+- **Store writes:** through `Caldev`, so the same lock and journal as
+  `calsrv`/`caldev`; each imported object gets a new local `seq` and
+  is immediately visible to CalDAV clients and the tile.
+- **Outbox:** only for federation pushes that cannot be applied
+  (remote down or conflict): `federation/<name>/outbox` holds the body
+  and base ETag, replayed when the remote returns.  Local 9P writes
+  need no outbox; the store is authoritative.
+- **Offline:** a failed run changes nothing; it stages downloads in
+  `federation/tmp` and commits at the end, like the old design's
+  staging (`.ref/caldev-design.md:180-196`).  `federation/log` keeps
+  the last runs and the next retry.
+- **Scheduling:** `localcron` (from `ctl sync`) or a human; `calsrv`
+  and `caldev` do not start it.
 
-- `ctl` names the tag: `sync-add ... key=family`.  `caldav` asks:
-
-```
-Factotum->getuserpasswd("proto=pass service=caldav tag=family role=client")
-```
-
-  (`module/factotum.m:33`, `appl/lib/factotum.b:284-302`).  No
-  password is read from `config`, `ctl`, `sync/state` or the log.
-- **Basic** is the default over `https`: base64 of
-  `user:password` (`Encoding`/`base64`, `module/encoding.m:3-8`).
-- **Digest** is attempted when the server sends
-  `WWW-Authenticate: Digest ...`: MD5 or SHA-256, `qop=auth`,
-  `nc`/`cnonce` from `/dev/random`, retry once.  `auth-int`
-  is refused with a clear error.  The request URI for the digest is
-  the path+query exactly as sent (from `Url->ParsedUrl`).
-- TLS verification is on by default: `tls.defaultconfig()` does not
-  set `insecure` (`appl/lib/crypt/tls.b:198-213`), roots come from
-  `/lib/certs` (122 DER roots in the emu root), CRLs from `/lib/crls`
-  (`appl/lib/crypt/x509.b:197,231,292`).  A private CA is installed
-  there; there is no per-request "insecure" escape through
-  `webclient`.
-- Plain `http://` is allowed only for loopback (`127.0.0.1`, `::1`,
-  `localhost`) or when `config` says `insecure-auth=yes`.  Otherwise
-  `caldav` refuses before sending credentials.  This is what keeps
-  the Radicale test honest.
-- Redirects do not carry credentials to another origin: `webclient`
-  strips them (`appl/lib/webclient.b:643-645`).  `caldav` still logs
-  a cross-origin redirect on a write and refuses to apply it (§7.2).
-
----
-
-## 11. Offline behaviour and error reporting
-
-- **Phase deadlines** in `calsync`: discovery 30 s, report 120 s,
-  each body 60 s, whole run 10 min.  `webclient` gives an overall and
-  a stall deadline (`module/webclient.m:58-71`); we pass a bounded
-  request and treat a timeout as `offline`.
-- **Staging:** all downloaded bodies go to `sync/tmp/<run>/` first.
-  Nothing under `objects/` changes until the run has all bodies and
-  has validated them.  Commit order: objects (temp+`fwstat`+`wstat`),
-  then `sync/collections/.../state`, then `sync/objects.rev`.  A crash
-  between steps leaves either old state + old objects, or new objects
-  + old state, which the next run corrects; it never leaves half a
-  collection.
-- **A failed sync never touches `objects/` or the views.**  The
-  published tree stays at the last good state.  This is what a wall
-  calendar must do.
-- **Log:** `sync/log` keeps the last 100 runs, newest first, with
-  phase and counts: `ok`, `unchanged`, `offline connect`,
-  `offline tls`, `auth`, `parse <href>: <line>`, `conflict <uid>`,
-  `rejected <href>: <why>`, `storage`.
-- **Status:** `/status` is one line:
-  `ok · 2 collections · 412 events · last sync 3m ago` or
-  `offline · last sync 2h ago · 1 conflict`.  `calendar.status` stays
-  the exact tile count (§2.3).
-- **Backoff:** `nexttry` in `sync/state`; `calsync` refuses to run
-  before it.  Sequence 1m, 5m, 15m, 1h, capped.  A manual
-  `ctl sync` clears it.
-- **Rejected object:** stored under `rejected/` with the reason; the
-  rest of the collection is indexed.  One bad event must not empty a
-  family's calendar.
-- **Offline edits:** queued in `outbox/` and replayed on the next
-  successful connection with the stored base ETag.  A conflict is
-  surfaced, never merged.
+`calsync` uses `caldav.m` and `caldev9p.m`; the 9P path is also the
+test transport for two-emu federation.
 
 ---
 
-## 12. Test plan
+## 13. Test plan
 
-Tests are Limbo programs built on `module/testing.m` and run by
-`limbtest` (`appl/cmd/limbtest.b`).  Fixtures are `.ics` files and
-expected outputs under `t/data/`.  No network except `127.0.0.1`.
+Tests are Limbo programs on `module/testing.m`, run by `limbtest`
+(`.ref/appl/cmd/limbtest.b`).  No network except `127.0.0.1`.
 
-### 12.1 RFC 5545 conformance (`t/ical_test.b`)
+### 13.1 RFC 5545 and tz
 
 | Area | Cases |
 |---|---|
 | Frequency | `DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`; `INTERVAL` 1, 2, 13 |
-| `BYDAY` | plain (`MO`), ordinal (`3TU`, `-1FR`), combined with `BYSETPOS` |
-| `BYMONTHDAY` | positive, negative (`-1`), invalid-for-month (31 in Feb, -31) |
-| `BYSETPOS` | `1`, `-1`, with `BYDAY` and `BYMONTH`; `BYSETPOS` applied before the `DTSTART` filter |
-| Other `BY*` | `BYMONTH`, `BYYEARDAY` including 366, `BYWEEKNO`, `BYHOUR`/`BYMINUTE`/`BYSECOND` |
-| `WKST` | weekly `INTERVAL=2` starting Sunday vs Monday; `BYWEEKNO` |
-| `UNTIL`/`COUNT` | inclusive `UNTIL`; UTC `UNTIL` against a zoned `DTSTART`; `COUNT` with `EXDATE`; both present (accepted with a warning) |
-| `RDATE`/`EXDATE` | duplicate `RDATE`, `PERIOD` `RDATE`, `EXDATE` on the first instance |
-| Overrides | `RECURRENCE-ID` with a changed `DTSTART`/`SUMMARY`; `RANGE=THISANDFUTURE` (support stated; if unsupported, a named error) |
-| Forms | all-day (`VALUE=DATE`), floating, UTC (`Z`), `TZID` for the same instant; `DURATION` vs `DTEND` |
-| Shape | zero-length, overlapping, multi-day, all-day `DTEND` exclusive |
-| Limits | a pathological rule hits the instance cap and returns an error, not a hang |
+| `BYDAY` | plain, ordinal (`3TU`, `-1FR`), with `BYSETPOS` |
+| `BYMONTHDAY` | positive, negative, invalid-for-month |
+| `BYSETPOS` | `1`, `-1`, with `BYDAY`/`BYMONTH`; applied before the `DTSTART` filter |
+| Other | `BYMONTH`, `BYYEARDAY` (366), `BYWEEKNO`, `BYHOUR`/`BYMINUTE`/`BYSECOND` |
+| `WKST` | weekly `INTERVAL=2`; `BYWEEKNO` |
+| `UNTIL`/`COUNT` | inclusive; UTC `UNTIL` vs zoned `DTSTART`; `COUNT` with `EXDATE`; both (warning) |
+| `RDATE`/`EXDATE` | duplicate, `PERIOD`, first instance |
+| Overrides | `RECURRENCE-ID` changed fields; `RANGE=THISANDFUTURE` is a named unsupported error in v1 |
+| Forms | all-day, floating, UTC, `TZID`; `DURATION` vs `DTEND` |
+| Shape | zero-length, overlapping, multi-day, exclusive all-day end |
+| Limits | pathological rule hits the cap and returns an error |
 
-DST cases:
+DST: `America/New_York` 2026-03-08 02:30 (gap) and 2026-11-01 01:30
+(fold 0/1), a weekly series across both; `Europe/Berlin`;
+`Australia/Sydney`; `Australia/Lord_Howe`; `VTIMEZONE` overrides
+tzdata; unknown `TZID` → UTC + warning.
 
-- `America/New_York`: 2026-03-08 02:30 (nonexistent), 2026-11-01
-  01:30 (ambiguous, fold 0 and 1), a weekly series crossing both.
-- `Europe/Berlin`: the March/October transitions.
-- `Australia/Sydney`: southern-hemisphere transitions.
-- `Australia/Lord_Howe`: the 30-minute DST shift.
-- A `TZID` with a matching `VTIMEZONE` whose rules differ from the
-  shipped zone: the `VTIMEZONE` wins.
-- A `TZID` with no `VTIMEZONE` and no tzdata: UTC with a warning, the
-  object still indexed.
+Round trip: parse → serialize → parse → serialize is idempotent;
+unknown properties/parameters/components survive; folding at 75
+octets never splits UTF-8; escapes; BOM/bare LF; editing `SUMMARY`
+preserves everything else; `DTSTART` forms keep their text.
 
-### 12.2 Round trip (`t/roundtrip_test.b`)
+### 13.2 Store and concurrency
 
-- Parse → serialize → parse → serialize; the second serialization is
-  byte-identical to the first (idempotence).
-- Every fixture's unfolded logical lines survive, including `X-*`
-  properties with parameters, `ATTACH;VALUE=URI`, `VALARM`,
-  `VJOURNAL`, unknown components, parameter quoting with `,;:` and a
-  quoted value containing a colon.
-- Folding: a property longer than 75 octets folds at 75 with CRLF +
-  space; a multi-byte UTF-8 character is not split; unfold → refold is
-  stable.
-- Escaping: `\\`, `\,`, `\;`, `\n` in `SUMMARY`/`LOCATION`/`DESCRIPTION`.
-- Header: `VERSION`, `PRODID`, `CALSCALE`, `METHOD` preserved; property
-  and component order preserved.
-- Editing `SUMMARY` preserves every other byte of the object.
-- `DTSTART;TZID=...`, `VALUE=DATE`, `Z` and floating forms keep their
-  exact value text.
-- A BOM and a bare-LF input are accepted and normalized on output.
+- Single writer: create/replace/delete; `seq` monotonic; ETag changes;
+  log replay equals in-memory state.
+- Three writers (local 9P, network 9P, HTTP PUT, `calsync` import)
+  on one collection: no lost update, no duplicate `seq`, every commit
+  visible, every ETag resolvable.
+- Kill a writer after the object write and before the log append:
+  orphan ignored; after the append: object valid; restart replays.
+- Lock contention: second writer waits, stale lock breaks after the
+  timeout, a live lock is not broken.
+- Compaction: token below base → `valid-sync-token`; old versions GC'd
+  after grace.
+- Reader while writer replaces: read returns old or new bytes, never a
+  mix; parse always succeeds.
 
-### 12.3 CalDAV against Radicale (`t/caldav_test.b`)
+### 13.3 9P and the tile
 
-Server, only on loopback:
+- Drive `Styxserver` over an in-process pipe with `.ref/module/styx.m`.
+- Byte-compare `calendar/index`, `calendar/<date>`, `calendar.status`
+  to golden files from §2 (free day, one, several, all-day, cancelled,
+  duplicate, empty summary); `-T` fixes today.
+- `calendar/` readdir contains only index + dates.
+- Write/create/delete through `calendars/.../<uid>.ics`; ETag sidecar;
+  views update; Wada start-date versus `day/` multi-day.
+- Partial/out-of-order writes refused; oversize refused; invalid clunk
+  leaves no object.
+
+### 13.4 HTTP server
+
+- Request line/header/body limits; duplicate `Content-Length`;
+  `Content-Length` + `Transfer-Encoding`; bad chunk; obs-fold; NUL.
+- Keep-alive, pipelining, `Connection: close`, 100-continue, `HEAD`,
+  `OPTIONS *`.
+- Slow client killed by the watchdog; per-source cap; total cap.
+- TLS handshake with a test P-256 cert; ALPN `http/1.1`; bad cert
+  refused at startup; Basic and Digest (SHA-256 and MD5) over TLS
+  verified by authsrv/keyfs; plain-HTTP password login refused.
+
+### 13.5 CalDAV protocol (our client vs our server)
+
+- Discovery: `.well-known/caldav`, principal, home, collections.
+- `PROPFIND Depth: 0/1`, named/allprop/propname, unknown props 404,
+  207 grouping.
+- `PROPPATCH` displayname/color/order; protected 403.
+- `calendar-query`: time-range, recurring master outside range,
+  `expand`, VTODO, malformed filters, cap.
+- `calendar-multiget`: present/missing, batch cap.
+- `sync-collection`: initial, incremental put/del, invalid/foreign/
+  compacted token → 403 `valid-sync-token`, `sync-level` infinite 403.
+- `PUT`/`DELETE`: create/replace, `If-None-Match`, `If-Match`, 412,
+  409 UID mismatch, 415 type, 413 size; ETag changes on bytes.
+- `MKCALENDAR` create/duplicate/parent; delete collection; ctag moves.
+- Auth: Basic and Digest over TLS (Digest SHA-256 and MD5) verified
+  by authsrv/keyfs; wrong password refused; authsrv down refused; a
+  replayed nonce or `nc` is rejected; plain-HTTP password login
+  refused; no calsrv users file, no per-user factotum keys.
+- Password change: HA1 is rewritten, an old Digest response is
+  refused, Basic with the new password works, and a stale HA1 (secret
+  fingerprint mismatch) disables Digest, not Basic.
+- Client quirks: representative DAVx5/Thunderbird/Apple request traces
+  from fixtures (recorded later) pass unchanged.
+
+### 13.6 Radicale oracle diffs
+
+Radicale is run on `127.0.0.1` only, with its source under
+`.ref/radicale`, for comparison.  It is not in the product.
 
 ```
-PYTHONPATH=.ref/radicale .venv/bin/python -m radicale \
-  --config t/radicale.conf \
-  --server-hosts 127.0.0.1:5232 \
+cd .venv
+PYTHONPATH=../.ref/radicale ./bin/python -m radicale \
+  --config "" --server-hosts 127.0.0.1:5232 \
   --auth-type none \
-  --storage-filesystem-folder build/radicale-data
+  --storage-filesystem-folder ../.scratch/radicale
 ```
 
-(Verified on this machine: `radicale --version` prints
-`3.9.2.dev0`; the venv has Radicale's dependencies, and the source
-runs from `.ref/radicale`.  The venv does **not** contain the
-`radicale` package itself, so `PYTHONPATH` is required.  See open
-question 9.)
+The same request corpus (discovery, PROPFIND, query, multiget, sync,
+PUT/DELETE, conditionals) is sent to both servers.  Compare status
+codes, headers, property presence/values, multistatus structure and
+sync semantics; token/ETag/href values differ and are compared as
+shapes.  Deviations are recorded in `t/oracle-diffs.md` with a
+reason.  Radicale's limits are a reference for sane bounds
+(`.ref/radicale/DOCUMENTATION.md:905-945,2416-2440,2965-2975`);
+they are not copied as requirements.
 
-Cases, all against `http://127.0.0.1:5232/`:
+### 13.7 Real-client smoke (later)
 
-- discovery: principal and `calendar-home-set`;
-- create a collection (`MKCALENDAR`/`MKCOL`), list it, ctag present;
-- initial sync into an empty store with 0, 1 and many objects;
-- server-side add, move (same UID, new `DTSTART`) and delete; sync
-  again; ETags and hrefs;
-- incremental sync returns only the changed href; a `404` response
-  deletes;
-- token expiry: set `max_sync_token_age = 0` (or delete the
-  collection's history), expect `403 valid-sync-token`, full-query
-  fallback, tree unchanged by the failed attempt;
-- a server without `sync-token` (unit stub) uses the ETag fallback;
-- a server without ETags uses the hash fallback;
-- `PUT` with `If-Match` succeeds; force a `412` by changing the server
-  copy first; both bodies appear under `conflict/`; `ctl resolve`
-  works both ways;
-- `DELETE` with `If-Match` succeeds; a stale ETag gives `412` and
-  leaves the object;
-- Basic auth against a second Radicale with `auth type = htpasswd`
-  and a factotum key; wrong password gives `auth`, no retry storm
-  (optional, loopback only);
-- a malformed object is `rejected/` and the others still sync;
-- interrupt a sync (kill `calsync` after the report, before commit):
-  `objects/` and the views are unchanged.
+DAVx5 (Android), Thunderbird, iOS/macOS Calendar against `calsrv` on
+a loopback/LAN test host.  Record the request trace and resulting
+state; add any new quirk to §7 and a fixture to §13.5.  Not in CI.
 
-### 12.4 9P and the tile (`t/caldev_test.b`)
+### 13.8 How tests run under emu and later disvm
 
-- Drive `Styxserver` over an in-process pipe with `module/styx.m`
-  Tmsg/Rmsg: attach, walk, open, read, readdir, create, write, clunk,
-  remove, stat.
-- Read `calendar/index`, a `calendar/<date>`, and `calendar.status`
-  and compare **byte for byte** with golden files produced by the
-  rules in §2.  Fixtures include a free day, one event, several
-  events, an all-day event, a cancelled event, a duplicate occurrence
-  and an empty summary.
-- `calendar/` readdir contains only `index` and date files.
-- Write a new object, clunk, see it in the views and in `outbox/`;
-  edit it; delete it; check the outbox meta.
-- Partial/out-of-order writes are refused; an oversized object is
-  refused.
-- A write that fails validation returns an error on clunk and leaves
-  no file.
-- `day/<date>` includes a multi-day event on every overlapped day;
-  `calendar/<date>` includes it on the start date only.
-- `-T 2026-11-29` fixes today for the golden comparison.
+The emu root is `.ref/infernode-bin` (`emu`, `limbo`, `dis/`,
+`module/`, `lib/certs`, writable `tmp/`).  `.ref` is read-only except
+`tmp/`, so the test root is built in-repo under `build/`:
 
-### 12.5 How tests run under infernode emu on this machine
+```
+mkdir -p build
+cp -a .ref/infernode-bin build/root
+chmod -R u+w build/root
+cp -a module/. build/root/module/
+cp build/dis/lib/*.dis build/root/dis/lib/
+cp build/dis/*.dis build/root/dis/
+mkdir -p build/root/t
+cp -a t/. build/root/t/
+```
 
-The emu binary and a complete root are in `.ref/infernode-bin`
-(`emu`, `limbo`, `dis/`, `module/`, `lib/certs`).  The host root is
-reachable inside emu as `#U*`; verified by binding it and listing the
-repository.  Loopback HTTP from inside emu is verified (`webgrab`
-against `python3 -m http.server --bind 127.0.0.1` returned
-`HTTP/1.0 200 OK`).
-
-Compile and run:
+Compile with the root's compiler and interfaces:
 
 ```
 EMUROOT=$PWD/.ref/infernode-bin
-$EMUROOT/limbo -I./module -o build/dis/lib/icalendar.dis appl/lib/icalendar.b
+$EMUROOT/limbo -I "$EMUROOT/module" -I module \
+  -o build/dis/lib/icalendar.dis appl/lib/icalendar.b
 # ... all modules ...
-$EMUROOT/emu -r $EMUROOT /dis/sh.dis -c "
-  bind -a '#U*' /n
-  bind -a /n$PWD/module /module
-  bind -a /n$PWD/build/dis /dis
-  cd /n$PWD
-  /dis/limbtest.dis -c -v t
-"
 ```
 
-`limbtest` compiles each `t/*_test.b` with `-I /module`, loads the
-`.dis`, and exits non-zero if any test fails
-(`appl/cmd/limbtest.b:200-260`).  The build directory is bound after
-the root's `/dis`, so our modules shadow nothing and the standard
-ones remain visible.  `build/dis/lib` must be in the union first if a
-name collides; use `bind -b` there.
+Run:
 
-For the CalDAV suite, the host wrapper starts Radicale, waits for
-`127.0.0.1:5232`, runs the same emu command, and kills Radicale.
-Inside Inferno the test takes a URL and uses `testing->skip` if the
-server is not reachable.
+```
+build/root/emu -r "$PWD/build/root" /dis/sh.dis -c \
+  '/dis/limbtest.dis -c -v /t'
+```
 
-### 12.6 Later on `disvm`
+`limbtest` compiles `/t/*_test.b` with `-I /module` (our `.m` files are
+in `build/root/module`), loads the `.dis`, and exits non-zero on
+failure (`.ref/appl/cmd/limbtest.b:200-260`).  A harmless
+`fs: fsqid: top-bit dev` line is printed by emu.  No host root is
+bound; no path outside this repository is read.  The calsrv auth
+tests start `keyfs` (with a test master key) and `authsrv` in the
+test root, create the `test` account with `auth/passwd` so keyfs gets
+both the secret and the CalDAV HA1, and point calsrv at
+`/mnt/authsrv`.  No `proto=pass` server key and no users file are
+seeded; factotum is only for `calsync` outbound client keys.
 
-The same `.dis` files and the same test binaries.  Differences:
+On `disvm`: install `/dis/lib/*.dis`, `/dis/*.dis`, `/module/*.m`,
+`/lib/tzdata` into the disvm root; fixtures under `/lib/testdata`;
+run `limbtest` from the boot/rc script.  CalDAV needs `httpd`, `tls`,
+`login`, `keyfs`, `authsrv`, `keyring` and `/lib/certs`; 9P needs
+`auth`, `keyring` and a keyfile.  If a target lacks them, the
+offline/core half runs and the network tests skip with a reason.
 
-- install `/dis/lib/*.dis`, `/dis/*.dis`, `/module/*.m`,
-  `/lib/tzdata` into the disvm root; no `#U*` binding;
-- fixtures are installed under `/lib/testdata` (the test takes the
-  data directory as an argument) or embedded;
-- `limbtest` is started from the boot/rc script; its exit status
-  gates the run;
-- CalDAV needs `webclient`, `tls`, `factotum`, `keyring` and
-  `/lib/certs` on that system.  If a target Inferno lacks them, the
-  offline half of the suite still runs, and the CalDAV tests skip
-  with a named reason.
+### 13.9 9P transport, auth and two-emu federation
 
-The interfaces do not change between emu and disvm: epoch is `big`,
-tzdata is a file, and the 9P protocol is the same.
+Two roots are built from `.ref/infernode-bin`: `build/root-a` (the
+server) and `build/root-b` (the client), so neither binds the host
+root.  All traffic is loopback.
+
+- **No-auth smoke:** A runs `caldev -l tcp!127.0.0.1!5640 -A`; B runs
+  `caldev9p` with `auth=0` and mounts at `/mnt/caldev/a`; `ls`, read a
+  day file, write an object, read it back.
+- **With auth:** A runs `caldev -l ... -k /keys/caldev` (a key
+  provisioned through the host auth/keyfs and made by
+  `createsignerkey`); B loads the client key with `Auth->key` and
+  mounts with `Auth->client`.  A wrong key fails the mount; a
+  client-supplied `Tattach.uname` cannot impersonate another user;
+  the authenticated id is what the store sees.
+- **HTTP password client:** A's `calsrv` accepts Basic and Digest
+  (SHA-256, MD5) over TLS, checked by authsrv/keyfs; the right password
+  works, a wrong one is 401, a replayed nonce/nc is rejected, and the
+  same request over plain HTTP is refused.
+- **Writes from both sides:** A writes object X locally; B writes
+  object Y through the mount; both appear in A's and B's views, with
+  increasing `seq` and matching ETags after reload.
+- **Concurrent edit:** A and B both read `<uid>.etag`, both try
+  `<uid>.lock`; one wins, the loser re-reads the ETag, sees the
+  mismatch, and records a conflict with both bodies under
+  `federation/conflict/`.  The store has one live object, no lost
+  update, and the log shows one `put` per commit.
+- **Federation over 9P:** B runs `calsync -9p` to import a remote
+  collection and then a two-way collection; remote down leaves the
+  outbox and the tree unchanged; reconnect replays.
+- **HTTP and 9P together:** A's `calsrv` serves a PUT while B's 9P
+  mount writes; the store lock serializes, both commits appear in the
+  log, and the sync token reaches both.
+- **Limits:** pre-auth connection cap, auth timeout, wrong-key rate
+  limit; the listener logs and hangs up, without taking down the
+  store.
 
 ---
 
-## 13. Build layout (mkfile)
+## 14. Build, portability and Limbo 64-bit rules
 
-The repository is standalone but shaped like an Inferno sub-tree, so
-the same sources can be dropped into `/appl/lib` and `/appl/cmd` or
-built in place.
+### 14.1 Layout and mkfile
 
 ```
 mkfile
-mkconfig                 local defaults: ROOT, LIMBO, EMUROOT
+mkconfig                 ROOT, LIMBO, EMUROOT
 module/*.m
 appl/lib/*.b
 appl/cmd/*.b
@@ -1428,8 +1753,6 @@ lib/tzdata
 lib/tzdata.version
 tools/mktzdata.py
 ```
-
-`mkfile` outline:
 
 ```
 ROOT=/                     # install target; "/" inside Inferno
@@ -1441,100 +1764,116 @@ OUT=build
 DISLIB=$OUT/dis/lib
 DISCMD=$OUT/dis
 
-MODULES=icalendar tz caldav caldev xmlutil
-CMDS=caldev calsync
-TESTS=ical_test roundtrip_test caldav_test caldev_test
+MODULES=icalendar tz caldev httpd webdav calsrv authhttp authsrv styxauth caldev9p caldav xmlutil
+CMDS=caldev calsrv calsync
+TESTS=ical_test roundtrip_test store_test httpd_test auth_test styxnet_test caldav_test
 
-all:V: $DISLIB/icalendar.dis ... $DISCMD/caldev.dis $DISCMD/calsync.dis
+all:V: $DISLIB/icalendar.dis ... $DISCMD/calsrv.dis $DISCMD/calsync.dis
 test:V: all
 	rc t/emu.rc
 install:V: all
 	cp $DISLIB/*.dis $ROOT/dis/lib
-	cp $DISCMD/caldev.dis $DISCMD/calsync.dis $ROOT/dis
+	cp $DISCMD/caldev.dis $DISCMD/calsrv.dis $DISCMD/calsync.dis $ROOT/dis
 	cp $MOD/*.m $ROOT/module
 	cp lib/tzdata lib/tzdata.version $ROOT/lib
 tzdata:V:
 	python3 tools/mktzdata.py $(TZDATA_SRC) lib/tzdata lib/tzdata.version
 ```
 
-- `mk` builds with `limbo -I$MOD -o ...`; no host paths appear in
-  the compiler commands except `LIMBO` and `EMUROOT`, which are
-  variables.
-- Inside Inferno, `mk` is `/dis/mk.dis`, `LIMBO=limbo`,
-  `ROOT=/`, and `install` works as is.  No rule assumes a Linux
-  shell; recipes are one command per line.
-- `mk test` is host-only (it needs to start emu and Radicale); the
-  recipe is `rc t/emu.rc`, and `t/emu.rc` computes the absolute repo
-  path for the `#U*` bind.  On Inferno, run `limbtest` directly.
-- `mk tzdata` is maintainer-only and requires `zic` and Python 3 on
-  the host; normal builds use the committed `lib/tzdata`.
+- On the host, `LIMBO=$EMUROOT/limbo`, includes are
+  `-I "$EMUROOT/module" -I module`.  Inside Inferno, `LIMBO=limbo`,
+  `ROOT=/`.
+- `mk test` is host-only: `t/emu.rc` builds `build/root` from
+  `.ref/infernode-bin`, installs modules, runs emu with
+  `-r build/root`.
+- `mk tzdata` is maintainer-only; it needs the IANA source (not in
+  this repo), `zic` and Python 3.
+- The new `authsrv` service is installed as `/dis/auth/authsrv.dis`
+  and started by the auth server/rc; it is not a calsrv dependency in
+  the sense of a library, but calsrv refuses all password logins if it
+  is not running (no fallback).
 
----
+### 14.2 Limbo 64-bit rules
 
-## 14. Limbo 64-bit gotchas
+`int` is 32-bit on every Dis host; `big` is 64-bit; `real` is 64-bit
+IEEE 754 (`.ref/appl/cmd/limbo/dis.b:446`,
+`.ref/module/math.m:87-90`).
 
-`int` is 32-bit on every Dis host, including amd64; `big` is 64-bit;
-`real` is 64-bit IEEE 754.  The compiler's own code shows the split
-(`appl/cmd/limbo/dis.b:446`), and `math.m` exposes 32- and 64-bit real
-conversions (`module/math.m:87-90`).  Consequences for this project:
-
-| Rule | Why it matters here |
+| Rule | Why |
 |---|---|
-| Use `big` for every epoch second, duration and file length | `int` epoch wraps in 2038; `daytime->tm2epoch` is `int` and documents the wrap (`module/rfc3339.m:34-40`).  `Sys->Dir.length` and 9P offsets are already `big`. |
-| Never cast an epoch `big` to `int` | The cast truncates silently; an event in 2040 becomes 1903. |
-| Use `int` for indices, counts, array lengths, months, days, hours | Arrays are indexed by `int`; a day window of 731 is trivial. |
-| Write large constants as `big` | `big 16rFFFFFFFF`, not an `int` literal; `1<<31` as `int` is negative (`DMDIR` itself is `con int 1<<31`, `module/sys.m:91`). |
-| Remember there is no unsigned `int` | For 32-bit masks and qid packing use `big`; `byte` is the unsigned 8-bit type. |
-| Division truncates toward zero; `%` takes the dividend's sign | Date normalization needs floor division; write a helper, do not rely on `/`. |
-| Do not use `real` for time | Double has 53 bits of mantissa; epoch seconds fit, but arithmetic and formatting invite rounding.  `real` is only for non-calendar values (none here). |
-| `sys->sprint("%bd", big)` | `%d` is for `int`; `%bd` for `big`, `%ud` for unsigned (`appl/lib/disks.b:289`). |
-| `string` index yields a byte `int` | UTF-8 must be decoded (`Sys->byte2char`); summaries and UIDs are UTF-8.  Do not iterate runes by byte. |
-| `Sys->millisec()` is `int` and wraps about every 24.8 days | Use it only for elapsed deltas within a run; never as an absolute clock. |
-| `big` arithmetic is slower than `int` | Keep the recurrence inner loops on `int` day numbers and convert to `big` at the boundaries. |
-| `array` length is `int`; a huge `array of byte` cannot exceed `2^31-1` | Cap ICS and multistatus bodies well below that (8 MB/2 MB, §9.6). |
+| `big` for epoch, duration, sequence, file length | `int` epoch wraps in 2038; `daytime->tm2epoch` is `int` (`.ref/module/rfc3339.m:34-40`); `Sys->Dir.length`/9P offsets are `big` |
+| Never cast an epoch `big` to `int` | silent truncation |
+| `int` for indices, counts, months, days, hours | arrays are indexed by `int` |
+| `big` constants | `big 16rFFFFFFFF`; `1<<31` as `int` is negative (`DMDIR`, `.ref/module/sys.m:91`) |
+| no unsigned `int` | masks/qids use `big`; `byte` is the unsigned 8-bit type |
+| division truncates toward zero; `%` takes the dividend's sign | floor-division helper for dates |
+| no `real` for time | double has 53 bits; avoid rounding |
+| `%bd` for `big`, `%ud` for unsigned | `.ref/appl/lib/disks.b:289` |
+| string index yields a byte `int` | decode UTF-8 with `Sys->byte2char` |
+| `Sys->millisec()` wraps ~24.8 days | elapsed deltas only |
+| `array` length is `int` | cap bodies well below `2^31-1` (16 MiB/10 MiB) |
 
-`Sys->NAMEMAX` is 256 (`module/sys.m:80`); the UID filename encoder
-(§4.1) must respect it.
+`Sys->NAMEMAX` is 256 (`.ref/module/sys.m:80`); the UID filename
+encoder respects it.
 
 ---
 
-## 15. Open questions
+## 15. Resolved decisions
 
-1. **`calendar.status` truth vs compatibility.**  Keep the exact
-   `1 year · N events` line and put offline state only in `/status`,
-   or append `· offline 2h` so the tile subtitle tells the truth?
-   (This design keeps it exact; §2.4.)
-2. **Multi-day events in `calendar/<date>`.**  This design follows
-   the old script and shows them on the start date only, with full
-   spans in `day/`.  Should the tile show a trip on every day
-   instead, accepting that the output differs from the old script?
-3. **`ctl sync` and process start.**  Limbo cannot fork/exec, so
-   `ctl sync` queues a request and a `localcron` entry (or a human)
-   runs `calsync`.  Is that acceptable, or should the tree be served
-   by a long-running process that also owns the timer and calls
-   `calsync` in a separate `emu`?
-4. **Task placement.**  Is `tasks/` (raw VTODO + index + date views)
-   enough, or do tasks belong in a separate service that reuses the
-   tile format, as the C design asked (`.ref/caldev-design.md:236-241`)?
-5. **Recurrence policy for the two hard DST cases.**  This design
-   shifts a nonexistent spring-forward time forward (using the prior
-   offset) and takes the first occurrence for an ambiguous fall-back
-   time.  Confirm that matches what the family expects to see.
-6. **`RANGE=THISANDFUTURE`.**  Support it now (it changes all later
-   instances of a series) or reject it with a named error until a
-   client needs it?
-7. **tzdata scope.**  Ship the full zone set (454 files, 0.62 MiB of
-   TZif, ~1–1.5 MB in our blob) or only the zones the family uses plus
-   UTC?  All is simpler and survives travel; a subset is smaller.
-8. **UID filenames.**  Percent-encoding keeps names readable; a
-   SHA-256 name is uniform and bounded.  This design uses
-   percent-encoding with a hash fallback over 256 bytes.  Is a
-   hashed-only tree preferable for scripts?
-9. **Radicale in the venv.**  `.venv` has Radicale's dependencies but
-   not the `radicale` package; the tests run it from `.ref/radicale`
-   with `PYTHONPATH`.  Should the venv install Radicale (from a local
-   wheel) so the test command is the plain `radicale` script?
-10. **Credentials scope.**  Basic/Digest with `proto=pass` only, or
-    also a factotum challenge-response path for servers that accept
-    it?  The latter is not HTTP Digest and would need a custom
-    scheme.
+### 15.1 Answers approved by Scott
+
+| Question | Answer |
+|---|---|
+| `calendar.status` | Stays the exact `1 year · N events` count; offline/conflict state is in `/status`. |
+| Multi-day events | Start date only in `calendar/<date>`, matching the old script; full spans in `day/`. |
+| `ctl sync` | Queues a request; `localcron` runs `calsync`.  It never starts a process from `calsrv`/`caldev`. |
+| Tasks | `tasks/` in `caldev` (raw VTODO, index, date views); no separate service in v1. |
+| DST | As written: gap uses the prior offset, overlap uses `fold=0`, all-day is local, day boundaries from actual instants. |
+| `RANGE=THISANDFUTURE` | As the design states: not in v1; a named unsupported error. |
+| tzdata | Full IANA set shipped; source is an input not in `.ref`; size recorded at generation. |
+| UID filenames | Percent-encoded, with a SHA-256 fallback over `NAMEMAX`. |
+| Radicale | Run from `.ref/radicale` with `PYTHONPATH`; loopback oracle only, never a dependency. |
+| Credentials | Basic and Digest (SHA-256 preferred, MD5 for clients) over TLS, verified by the auth server/keyfs; HA1 protected like a key; no calsrv users file, no per-user server keys, no plaintext at rest. |
+
+### 15.2 Decisions added for the server-first stack
+
+| # | Decision |
+|---|---|
+| 1 | **Server + client, server first.**  `calsrv` is the authority and the product; `caldav` is a client for `calsync` and tests. |
+| 2 | **No outside CalDAV service in the data path.**  `calsrv` implements RFC 4791 + RFC 4918 subset + RFC 6578.  Radicale is a loopback test oracle only. |
+| 3 | **One store, one API, one lock.**  `calsrv`, `caldev` (local and network) and `calsync` all write through `Caldev`; objects are immutable, `index.log` is append-only, `seq` is global. |
+| 4 | **Auth uses system accounts, not per-user server keys.**  Password clients are checked by the auth server/keyfs (the `auth_userpasswd` role); calsrv stores no password, key or per-user secret.  `.ref` has no userpass RPC, so the small `authsrv` service is added. |
+| 5 | **No calsrv users file and no fallback.**  A missing account, authsrv failure or keyfs error is 401/503; there is no local file, no per-user `proto=pass` server key, and no bypass. |
+| 6 | **Basic and Digest over TLS.**  Digest SHA-256 is preferred (RFC 7616), MD5 for clients that need it; `qop=auth` only; nonce expiry and `nc` replay protection.  HA1 is stored per user/realm in keyfs (written by `auth/passwd`/`changelogin`), is password-equivalent for that realm, and is protected like a key.  Plain-HTTP password login is refused, including loopback. |
+| 7 | **9P is a first-class transport.**  `caldev -l` exports the same tree over Inferno-authenticated Styx (`Auth->server`, Keyring certificates, `setid` when hostowner); a remote Inferno/Plan 9 mounts it and reads/writes with the same validation, store lock and log.  `Tattach.uname` is ignored in favour of the authenticated id. |
+| 8 | **9P conditional writes use `<uid>.lock` + `<uid>.etag`.**  Plain 9P writes are last-writer-wins; `calsync` and conditional editors take the lock, re-read the ETag, and write only on a match.  The store lock still serializes every commit. |
+| 9 | **`calsync` has HTTP and 9P transports.**  Import defaults one-way; federation is opt-in; a 9P conflict is the same as an HTTP 412.  The outbox exists only for federation pushes, not for local writes. |
+| 10 | **DAV class 1 + `calendar-access`.**  No LOCK/UNLOCK, no class 2/3 claim; no RFC 6638 scheduling.  Target clients use class 1 + calendar-access. |
+| 11 | **HTTP/1.1 only, TLS 1.3.**  Infernode `Tls->server` with P-256; ALPN `http/1.1`; no HTTP/2. |
+| 12 | **Real clients are smoke-tested later.**  DAVx5, Thunderbird and iOS/macOS are the targets; their quirks are §7 and become fixtures. |
+| 13 | **Order of work:** tz/icalendar, then store + caldev tile, then authenticated 9P export, then calsrv + interop, then calsync HTTP/9P. |
+
+### 15.3 Deferred by decision
+
+Real-client certification results, RFC 6638 scheduling, WebDAV
+locking (class 2), and HTTP/2.  Each has a named workaround
+(fixtures, no scheduling props, class 1, TLS 1.3 reverse proxy).
+
+### 15.4 Open questions for Scott
+
+1. **Authsrv userpass/digest RPC.**  `.ref` has no `auth_userpasswd`
+   equivalent; the design adds a small local `authsrv` service (§8.12).
+   Confirm the service name, transport (9P file vs module call) and
+   whether it belongs in `logind`, `keysrv` or a new command.
+2. **HA1 storage.**  The design extends the keyfs user record with the
+   CalDAV HA1 block (encrypted with the keyfs file).  Confirm that a
+   keyfs format extension is acceptable, or choose an encrypted
+   sidecar under the keyfs store.
+3. **Mandatory 9P conditional writes.**  `<uid>.lock` + `<uid>.etag`
+   is cooperative; a plain 9P writer that ignores the lock is still
+   serialized but can overwrite.  Should the store reject a write
+   without the lock (making every editor take it), or keep plain
+   writes last-writer-wins for local editors?
+
+The items above are the only open questions; the rest of §15 is
+settled.
