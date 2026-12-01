@@ -176,6 +176,29 @@ init(nil: ref Draw->Context, nil: list of string)
 	resp = roundtrip("GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\nAuthorization: Basic d3Jvbmc=\r\nConnection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 401 Unauthorized\r\n") == 0, "bad password 401");
 
+	resp = roundtrip("GET /.well-known/caldav HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 302 Found\r\n") == 0, "well-known redirect");
+	t.assert(strstr(resp, "Location: /\r\n") > 0, "well-known location");
+
+	resp = roundtrip("PROPFIND / HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "principal propfind");
+	t.assert(strstr(resp, "/principals/ann/") > 0, "principal href");
+	t.assert(strstr(resp, "current-user-principal") > 0, "principal property");
+
+	resp = roundtrip("PROPFIND /principals/ann/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "home propfind");
+	t.assert(strstr(resp, "/calendars/ann/") > 0, "home href");
+	t.assert(strstr(resp, "calendar-home-set") > 0, "home property");
+
+	resp = roundtrip("PROPFIND /principals/bob/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 404 Not Found\r\n") == 0, "other principal 404");
+
+	resp = roundtrip("PROPFIND / HTTP/1.1\r\nHost: x\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 401 Unauthorized\r\n") == 0, "principal needs auth");
+
 	body := string event("b", "Made");
 	put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann +
 		"If-None-Match: *\r\nContent-Length: " + string len body +

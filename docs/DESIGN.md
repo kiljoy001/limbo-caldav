@@ -685,6 +685,9 @@ its contract so the eventual code has no choices left.
 | request | calsrv |
 |---|---|
 | `OPTIONS *` or any path | `options` |
+| `GET /.well-known/caldav` | 302 `Location: /`, no auth |
+| `PROPFIND /` | `current-user-principal` and `principal-URL` |
+| `PROPFIND /principals/<user>/` | `calendar-home-set` and user address |
 | `GET`/`HEAD` `/calendars/.../*.ics` | `get`; collection GET is 405 |
 | `PUT` object | `put`, passing `If-Match`/`If-None-Match` |
 | `DELETE` object or collection | `delete`, passing `If-Match` |
@@ -1377,7 +1380,11 @@ absent.  The front end is `Calsrv.Front`: it decodes Basic, calls the
 injected `verify(user,password)` (a stub in tests, `authhttp->check` in
 `frontauth`), applies `bind`, rewrites `/calendars/<user>/...` to the
 local store path, calls the method and converts the Response to an
-Httpd Response.  `basicuser`,
+Httpd Response.  Before the collection paths it serves the unauthenticated
+`/.well-known/caldav` redirect, `PROPFIND /` with
+`current-user-principal`/`principal-URL`, and
+`PROPFIND /principals/<user>/` with `calendar-home-set` and the user
+address; a principal for another user is 404.  `basicuser`,
 `loadacl` and `bind` are the pure auth-binding helpers.  Request limits,
 connection reuse and TLS are in §5.5; the front end is exercised through
 in-process pipes, with no listener.
@@ -2124,7 +2131,10 @@ ends the loop.
 `t/front_test.b` wires `serveconn` to `Calsrv.Front` over pipes: a
 missing/bad password is 401 with the Basic challenge, ann PUT/GET/
 PROPFIND/REPORT/DELETE succeed, bob gets 403 on PUT and 200 on GET, and
-an ungranted collection is 403.  `verify` is the authsrv stub.
+an ungranted collection is 403.  `verify` is the authsrv stub.  The
+same test checks `/.well-known/caldav` 302, `PROPFIND /` principal,
+`PROPFIND /principals/ann/` home set, another principal 404 and that
+`PROPFIND /` without auth is 401.
 
 `t/authhttp_test.b` binds `#s` over a temporary directory, serves a
 file2chan `userpasswd` (`user\npassword\n` -> `ok`/`deny`), and checks

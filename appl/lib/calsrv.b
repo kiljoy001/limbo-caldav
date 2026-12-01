@@ -987,6 +987,39 @@ statusresp(status: int, msg: string): ref Httpd->Response
 	return ref Httpd->Response(status, "", nil, array of byte msg);
 }
 
+xmlhttp(status: int, body: string): ref Httpd->Response
+{
+	h: list of ref Httpd->Header;
+	h = ref Httpd->Header("Content-Type",
+		"application/xml; charset=utf-8") :: nil;
+	return ref Httpd->Response(status, "", h, array of byte body);
+}
+
+principalxml(user: string): string
+{
+	p := "/principals/" + user + "/";
+	return "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<D:response><D:href>/</D:href><D:propstat><D:prop>" +
+		"<D:current-user-principal><D:href>" + p + "</D:href></D:current-user-principal>" +
+		"<D:principal-URL><D:href>" + p + "</D:href></D:principal-URL>" +
+		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>" +
+		"</D:response></D:multistatus>";
+}
+
+homexml(user: string): string
+{
+	p := "/principals/" + user + "/";
+	c := "/calendars/" + user + "/";
+	return "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<D:response><D:href>" + p + "</D:href><D:propstat><D:prop>" +
+		"<C:calendar-home-set><D:href>" + c + "</D:href></C:calendar-home-set>" +
+		"<C:calendar-user-address-set><D:href>mailto:" + user +
+		"@limbo-caldav</D:href></C:calendar-user-address-set>" +
+		"<D:displayname>" + user + "</D:displayname>" +
+		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>" +
+		"</D:response></D:multistatus>";
+}
+
 atoi(s: string): int
 {
 	if(s == nil || s == "")
@@ -1002,6 +1035,11 @@ atoi(s: string): int
 
 Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 {
+	if(r.target == "/.well-known/caldav"){
+		loch: list of ref Httpd->Header;
+		loch = ref Httpd->Header("Location", "/") :: nil;
+		return ref Httpd->Response(302, "", loch, nil);
+	}
 	if(r.method == "OPTIONS"){
 		cr := f.srv.options("");
 		return convert(cr);
@@ -1015,6 +1053,22 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 		authh = ref Httpd->Header("WWW-Authenticate",
 			"Basic realm=\"limbo-caldav\"") :: nil;
 		return ref Httpd->Response(401, "", authh, array of byte "Unauthorized\n");
+	}
+	if(r.target == "/"){
+		if(r.method == "PROPFIND")
+			return xmlhttp(207, principalxml(user));
+		return statusresp(405, "Method Not Allowed\n");
+	}
+	pprefix: con "/principals/";
+	if(len r.target > len pprefix && r.target[0:len pprefix] == pprefix){
+		rest := r.target[len pprefix:];
+		if(hassuffix(rest, "/"))
+			rest = rest[0:len rest-1];
+		if(rest != user)
+			return statusresp(404, "Not Found\n");
+		if(r.method != "PROPFIND")
+			return statusresp(405, "Method Not Allowed\n");
+		return xmlhttp(207, homexml(user));
 	}
 	b := bind(f.acl, user, r.target, r.method);
 	if(b != 200)
