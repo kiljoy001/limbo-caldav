@@ -28,6 +28,7 @@ Ev: adt {
 	start:	big;
 	end:	big;
 	uid:	string;
+	status:	string;
 };
 
 MaxObject: con 10*1024*1024;
@@ -1105,7 +1106,7 @@ collect(st: ref State, from, t1: big): array of ref Ev
 			if(!x.allday)
 				clk = clockstr(x.start);
 			a = addev(a, ref Ev(datestr(d), clk, x.summary, x.location,
-					    x.allday, x.start, x.end, x.uid));
+					    x.allday, x.start, x.end, x.uid, x.status));
 		}
 	}
 	return a;
@@ -1141,29 +1142,39 @@ joinlines(a: array of string): string
 	return s;
 }
 
+wadasummary(s: string): string
+{
+	if(s == "")
+		return "(untitled)";
+	return s;
+}
+
+filtercancel(a: array of ref Ev): array of ref Ev
+{
+	b: array of ref Ev;
+	for(i := 0; i < len a; i++)
+		if(a[i].status != "CANCELLED")
+			b = addev(b, a[i]);
+	return b;
+}
+
 index(s: ref Store): array of byte
 {
 	st := s.st;
 	if(st.today == nil)
 		st.today = curday();
 	td := daynum(st.today);
-	evs := collect(st, big (td-365)*big 86400, big (td+366)*big 86400);
+	evs := sortanddedup(filtercancel(collect(st,
+		big (td-365)*big 86400, big (td+366)*big 86400)));
 	lines: array of string;
 	lines = addstr(lines, "schema=calendar");
 	lines = addstr(lines, "");
 	for(d := td-365; d <= td+365; d++){
 		ds := datestr(d);
 		n := 0;
-		last := "";
-		for(i := 0; i < len evs; i++){
-			if(evs[i].date != ds)
-				continue;
-			key := evs[i].clock + "|" + evs[i].summary;
-			if(key == last)
-				continue;
-			last = key;
-			n++;
-		}
+		for(i := 0; i < len evs; i++)
+			if(evs[i].date == ds)
+				n++;
 		lines = addstr(lines, "date=" + ds);
 		lines = addstr(lines, "title=" + titlestr(d));
 		stt := "free";
@@ -1185,12 +1196,13 @@ day(s: ref Store, date: string): array of byte
 	d := daynum(date);
 	if(d < 0)
 		return array of byte "No events.\n";
-	evs := sortanddedup(collect(s.st, big d*big 86400, big (d+1)*big 86400));
+	evs := sortanddedup(filtercancel(collect(s.st,
+		big d*big 86400, big (d+1)*big 86400)));
 	lines: array of string;
 	for(i := 0; i < len evs; i++){
 		if(evs[i].date != date)
 			continue;
-		line := evs[i].clock + "  " + evs[i].summary;
+		line := evs[i].clock + "  " + wadasummary(evs[i].summary);
 		if(evs[i].location != "")
 			line += "  (" + evs[i].location + ")";
 		lines = addstr(lines, line);
@@ -1206,7 +1218,8 @@ status(s: ref Store): string
 	if(st.today == nil)
 		st.today = curday();
 	td := daynum(st.today);
-	evs := sortanddedup(collect(st, big (td-365)*big 86400, big (td+366)*big 86400));
+	evs := sortanddedup(filtercancel(collect(st,
+		big (td-365)*big 86400, big (td+366)*big 86400)));
 	return "1 year · " + string len evs + " events\n";
 }
 

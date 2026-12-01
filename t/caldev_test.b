@@ -413,6 +413,35 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(strstr(cfg, "tlsgen 2") >= 0, "config tlsgen");
 	}
 
+	# Wada views: cancelled rows are skipped, an empty summary is
+	# (untitled), and duplicates across collections count once.
+	t.assert(ctl("collections") == 1, "clear display for Wada checks");
+	cancelled := array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:cx\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260115T100000Z\r\nDTEND:20260115T103000Z\r\n"+
+		"STATUS:CANCELLED\r\nSUMMARY:Cancelled\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n");
+	untitled := array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:ux\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260115T110000Z\r\nDTEND:20260115T113000Z\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n");
+	dup := ics("dup1", "20260115T090000Z", "20260115T100000Z", "Edited", "Main St");
+	(e, err) = caldev->write(st, "cal", "cx", cancelled);
+	t.assert(err == nil, "seed cancelled: " + err);
+	(e, err) = caldev->write(st, "cal", "ux", untitled);
+	t.assert(err == nil, "seed untitled: " + err);
+	(e, err) = caldev->write(st, "dup", "dup1", dup);
+	t.assert(err == nil, "seed duplicate: " + err);
+	t.assert(ctl("reload") == 1, "reload Wada events");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
+	t.assert(err == nil && data != nil, "Wada day after seed: " + err);
+	if(data != nil)
+		t.assertseq(string data, "09:00  Edited  (Main St)\n11:00  (untitled)\n15:00  Other\n", "Wada cancelled/untitled/dedup");
+	(data, err) = readpath("/mnt/cal/calendar/index");
+	if(data != nil){
+		t.assert(strstr(string data, "date=2026-01-15\ntitle=Thu 15\nstatus=3 events\n") >= 0, "Wada index counts deduped active rows");
+	}
+
 	sys->unmount(nil, "/mnt/cal");
 	testing->reap();
 	finish(t);
