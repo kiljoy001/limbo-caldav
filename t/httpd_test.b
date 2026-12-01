@@ -28,6 +28,14 @@ strstr(s, sub: string): int
 	return -1;
 }
 
+certcount(l: list of array of byte): int
+{
+	n := 0;
+	for(; l != nil; l = tl l)
+		n++;
+	return n;
+}
+
 serveok(nil: ref Request): ref Response
 {
 	return ref Response(200, "", nil, array of byte "ok");
@@ -207,6 +215,28 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(tc == nil && e != nil, "tls no alpn");
 	(tc, e) = httpd->tlsconf("cert.pem", "key.pem", "h2");
 	t.assert(tc == nil && e != nil, "tls h2 refused");
+
+	# PEM loading: the chain and the leaf's P-256 key
+	pem := "/lib/testdata/tls/";
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"leaf-key.pem", "http/1.1");
+	t.assert(tc != nil && e == nil, "tls load");
+	if(tc != nil){
+		t.asserteq(certcount(tc.certs), 2, "tls chain blocks");
+		t.asserteq(len tc.key, 32, "tls P-256 key");
+		t.assertseq(hd tc.alpn, "http/1.1", "tls load alpn");
+	}
+	(tc, e) = httpd->tlsload(pem+"absent.pem", pem+"leaf-key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls missing certificate file");
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"absent-key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls missing key file");
+	(tc, e) = httpd->tlsload(pem+"leaf-key.pem", pem+"leaf-key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls file without a certificate");
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"chain.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls file without a key");
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"rsa-key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls non-P-256 key");
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"other-key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls key not the certificate's");
 
 	t.assertseq(httpd->date(0), "Thu, 01 Jan 1970 00:00:00 GMT", "date epoch");
 	resp = ref Response(200, "", nil, array of byte "x");

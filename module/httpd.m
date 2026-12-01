@@ -26,6 +26,8 @@ Httpd: module
 	Tlsconf: adt {
 		certfile, keyfile:	string;
 		alpn:		list of string;	# only http/1.1 is served
+		certs:		list of array of byte;	# DER chain, leaf first
+		key:		array of byte;		# the leaf's P-256 scalar
 	};
 
 	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
@@ -38,6 +40,7 @@ Httpd: module
 	alpnparse:	fn(s: string): (list of string, string);
 	alpnselect:	fn(client, server: list of string): string;
 	tlsconf:	fn(certfile, keyfile, alpn: string): (ref Tlsconf, string);
+	tlsload:	fn(certfile, keyfile, alpn: string): (ref Tlsconf, string);
 	serveconn:	fn(rfd, wfd: ref Sys->FD,
 			   serve: ref fn(r: ref Request): ref Response,
 			   l: ref Limits): string;

@@ -9,6 +9,10 @@ include "sys.m";
 include "daytime.m";
 	daytime: Daytime;
 
+include "tls.m";
+	tlsmod: TLS;
+	ServerConfig: import tlsmod;
+
 include "httpd.m";
 
 strstr(s, sub: string): int
@@ -486,7 +490,77 @@ tlsconf(certfile, keyfile, alpn: string): (ref Tlsconf, string)
 	for(l := al; l != nil; l = tl l)
 		if(hd l != "http/1.1")
 			return (nil, "tls: unsupported ALPN " + hd l);
-	return (ref Tlsconf(certfile, keyfile, al), nil);
+	return (ref Tlsconf(certfile, keyfile, al, nil, nil), nil);
+}
+
+tlsload(certfile, keyfile, alpn: string): (ref Tlsconf, string)
+{
+	(conf, e) := tlsconf(certfile, keyfile, alpn);
+	if(e != nil)
+		return (nil, e);
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	if(tlsmod == nil){
+		tlsmod = load TLS TLS->PATH;
+		if(tlsmod == nil)
+			return (nil, "tls: " + sys->sprint("%r"));
+		if((e = tlsmod->init()) != nil)
+			return (nil, e);
+	}
+	(certpem, ce) := readpem(certfile);
+	if(ce != nil)
+		return (nil, "tls: certificate: " + ce);
+	certs := tlsmod->pemblocks(string certpem, "CERTIFICATE");
+	if(certs == nil)
+		return (nil, "tls: certificate: no CERTIFICATE block");
+	(keypem, ke) := readpem(keyfile);
+	if(ke != nil)
+		return (nil, "tls: key: " + ke);
+	blocks := tlsmod->pemblocks(string keypem, "PRIVATE KEY");
+	if(blocks == nil)
+		blocks = tlsmod->pemblocks(string keypem, "EC PRIVATE KEY");
+	if(blocks == nil)
+		return (nil, "tls: key: no private key block");
+	(key, kerr) := tlsmod->p256key(hd blocks);
+	if(kerr != nil)
+		return (nil, "tls: key: " + kerr);
+	sc := ref ServerConfig(certs, key, conf.alpn, 0, nil, nil, nil, 0, nil);
+	if((se := tlsmod->checkserver(sc)) != nil)
+		return (nil, "tls: " + se);
+	conf.certs = certs;
+	conf.key = key;
+	return (conf, nil);
+}
+
+Maxpem: con 1024*1024;
+
+readpem(path: string): (array of byte, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	(ok, d) := sys->fstat(fd);
+	if(ok < 0){
+		fd = nil;
+		return (nil, sys->sprint("%r"));
+	}
+	n := int d.length;
+	if(n > Maxpem){
+		fd = nil;
+		return (nil, "file too large");
+	}
+	a := array[n] of byte;
+	got := 0;
+	while(got < n){
+		m := sys->read(fd, a[got:], n-got);
+		if(m <= 0){
+			fd = nil;
+			return (nil, "short read");
+		}
+		got += m;
+	}
+	fd = nil;
+	return (a, nil);
 }
 
 appendbytes(a, b: array of byte): array of byte

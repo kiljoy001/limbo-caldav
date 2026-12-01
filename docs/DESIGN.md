@@ -779,11 +779,17 @@ accepts see it.  A running connection keeps its keys.
 loop over `Tls->Conn.read`/`write`, so the next slice adds a small
 `Stream` adt (read/write references) and makes `serveconn` the fd
 wrapper, leaving the parser, limits and renderer unchanged.  That
-adapter, PEM loading, the accept loop and the watchdog are design only;
-nothing here listens.  The pure part is implemented now:
+adapter, the accept loop and the watchdog are design only; nothing here
+listens.  The configuration and the loading are implemented now:
 `Httpd.alpnparse`, `alpnselect` and `tlsconf` check the ALPN policy and
-the file names without touching a file, and are tested in
-`t/httpd_test.b`.
+the file names without touching a file; `Httpd.tlsload` reads the two
+files, takes the `CERTIFICATE` blocks in order and the
+`PRIVATE KEY`/`EC PRIVATE KEY` block, runs `Tls->p256key` and
+`Tls->checkserver`, and returns the material in `Tlsconf`.  Missing
+files, a file without the block, a non-P-256 key and a key that is not
+the chain's are errors.  Tests are in `t/httpd_test.b`; the P-256
+fixtures come from `tools/make_test_certs.sh` and live under
+`.scratch/pem`, never in the tree.
 
 **Lifecycle and tests.**  `calsrv` gains the listener and request loop;
 the existing module tests stay socket-free.  A later `t/httpd_test.b`
@@ -1298,13 +1304,15 @@ older than `grace`.
 ### 8.4 `httpd.m`
 
 The full interface is in §5.2.  It knows nothing about DAV; it parses
-HTTP/1.1 requests and calls one `Handler.serve`.  The TLS side is pure
-configuration for now: `Tlsconf` holds the certificate and key file
-names and the validated ALPN list; `alpnparse` reads a comma-separated
-preference list, `alpnselect` takes the server's first protocol the
-client also offers, and `tlsconf` refuses a missing name, a bad list or
-any protocol other than `http/1.1`.  No file is opened and no socket is
-created by these; the §5.5 TLS design says how `Tls->server` uses them.
+HTTP/1.1 requests and calls one `Handler.serve`.  The TLS side is
+configuration and loading: `Tlsconf` holds the certificate and key file
+names, the validated ALPN list, and after `tlsload` the DER chain and
+the P-256 scalar.  `alpnparse` reads a comma-separated preference list,
+`alpnselect` takes the server's first protocol the client also offers,
+and `tlsconf` refuses a missing name, a bad list or any protocol other
+than `http/1.1` without opening a file.  `tlsload` adds the file read
+(1 MiB cap), `pemblocks`, `p256key` and `checkserver`; it creates no
+socket.  The §5.5 TLS design says how `Tls->server` will use the result.
 
 ### 8.5 `webdav.m`
 
@@ -2210,7 +2218,11 @@ rendering (status, Server, Date, Connection, Content-Length, 204 no
 body).  It also checks the pure TLS configuration: ALPN parsing
 (spaces, empty elements, duplicates, bad tokens), server-preference
 selection, and `tlsconf` accepting `http/1.1` while refusing a missing
-file name, an empty list or `h2`.  `serveconn` is exercised over two
+file name, an empty list or `h2`.  `tlsload` is checked with P-256
+fixtures made by `tools/make_test_certs.sh` under `.scratch/pem` and
+copied into the build root only for the run: a two-certificate chain
+and its leaf key load, and a missing file, a file without the block, an
+RSA key or another pair's key fail.  `serveconn` is exercised over two
 in-process pipes: a first request is answered keep-alive, a second with
 `Connection: close` ends the loop.
 
