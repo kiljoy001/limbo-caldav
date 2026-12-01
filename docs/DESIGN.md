@@ -391,10 +391,9 @@ walk and create; collection names keep the stricter rule (no `/`).  Each collect
 (`VEVENT,VTODO` by default), and `description`, `color`, `order` and
 `timezone` when set.  `collections/<collection>` is the same text, one
 file per collection; a collection with metadata and no objects is
-listed.  `<uid>.lock` is created `OEXCL` with `pid time`, may be
-written and is removed by the conditional writer; it is backed by
-`store/locks/<collection>/<uid>` and is advisory to the store lock, not
-a substitute for it.  `calendar/` is the Wada view, generated from the
+listed.  `<uid>.lock` is backed by `store/locks/<collection>/<uid>`, holds
+`pid time`, and can be read, rewritten and removed.  It is advisory;
+its limits are stated with the conditional write protocol below.  `calendar/` is the Wada view, generated from the
 configured display collections; it contains only `index` and date
 files.  A family calendar is one collection or a configured union of
 collections for the display set.
@@ -418,14 +417,36 @@ conflict report; local and remote are never merged silently.
 
 Reads of `<uid>.etag` let a local editor or a federating `calsync` do a
 read-modify-write check against the ETag it last saw.  The plain 9P
-write is last-writer-wins; a conditional writer takes `<uid>.lock`
-with `OEXCL`, re-reads `<uid>.etag`, writes only if it still matches,
-and releases.  This is the 9P equivalent of HTTP `If-Match`; the
-server-side store lock serializes the commit either way.  A local
-writer that ignores the lock is still serialized but can overwrite;
-the federation client never does.  Locks live in
-`store/locks/<collection>/<uid>` with `pid time`; a lock older than
-10 minutes is broken and logged, as with the store lock.
+write is last-writer-wins.  A conditional writer takes `<uid>.lock`,
+re-reads `<uid>.etag`, writes only if it still matches, and removes
+the lock; this is the 9P equivalent of HTTP `If-Match`.
+
+The lock is advisory in each of these senses:
+
+- **`OEXCL` is the client's contract.**  `caldev` creates `<uid>.lock`
+  with `OEXCL` when the create reaches the server, and a second create
+  is `EEXIST`.  But a 9P client that omits `OEXCL` may have its create
+  satisfied as an open of the existing file by the client's namespace,
+  so it can truncate a lock it did not win.  Conditional writers must
+  pass `OEXCL` and treat failure as "held"; nothing else is exclusion.
+- **The store lock remains authoritative.**  Whether or not `<uid>.lock`
+  is held, every commit takes `store/lock`, appends one journal record
+  and assigns one `seq`; a writer that ignores the lock is serialized
+  but can still overwrite.  The lock only coordinates the
+  read-etag/write/check protocol between cooperative clients.
+- **`caldev` does not expire it.**  The file holds `pid time` as
+  information for the writer and the admin.  A stale lock is not
+  broken automatically, because the server cannot distinguish a slow
+  conditional writer from a dead one while that writer may still be
+  between its etag read and its write.  `Remove` of `<uid>.lock` is
+  allowed for an admin or a writer that has established staleness (the
+  same 10-minute rule and `lock.break` discipline as `store/lock`);
+  losing a lock file never corrupts an object, it only lets another
+  conditional writer proceed.
+- **`Remove` is not ownership-checked.**  There is no per-file owner in
+  the tree yet; any local caller that can write the collection can
+  remove the lock, as it can remove the object.  Per-user ACLs arrive
+  with the network listener.
 
 `ctl sync [name]` runs the configured link (or every link) through
 `calsync` and returns when it is done; a failure is the write's error
