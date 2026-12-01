@@ -987,8 +987,9 @@ off on its own port, which is not calsrv.
 successful `(user, hash(Authorization))` for 10 minutes (bounded, 256
 entries) and the connection's user for its lifetime.  A password
 change bumps an account version returned by authsrv; a cache hit
-checks it, so the old credential stops working.  The service returns
-the version now; the cache that compares it comes next.  Failures are
+checks it, so the old credential stops working.  The §8.9 cache checks
+the version on every hit, so it skips the password check but not the
+version.  Failures are
 rate-limited per source and user with `Login->charge`/`cleared`
 (`.ref/module/security.m:110-115`), with a delay and a cap.  TLS
 keys/certs are files, not keys in the tree; `tls reload` re-reads them.
@@ -1510,8 +1511,12 @@ Authhttp: module
 	init:	fn(authsrvaddr: string): string;
 	# header is the Authorization value
 	authorize: fn(header: string): Result;
+	# the two fields after Basic decoding
+	check:	fn(user, pass: string): Result;
 	# the Basic challenge
 	challenge: fn(): (string, string);
+	# a clock for tests; nil restores the system clock
+	setclock: fn(now: ref fn(): int);
 }
 ```
 
@@ -1521,11 +1526,17 @@ and not persisted or logged; the verified
 `(user, hash(Authorization))` cache lives here.  A missing authsrv or a
 denied check is an error; there is no fallback.
 
-Implemented: `check` calls `Authsrv.userpasswd`; it no longer opens
-the authsrv file itself.  `authorize` decodes Basic first.
-`Calsrv.frontauth` wires `authhttp->check` into a Front, while tests can
-still pass a stub `verify`.  The 10-minute `(user, hash)` cache is not
-in this slice.
+Implemented: `check` hashes `user\npassword` with SHA-256 and looks the
+digest up in a 256-entry list held for ten minutes.  A hit asks
+`Authsrv.version` for the account version; if it matches, the user is
+returned without running the password check.  A changed version or an
+expired entry drops the entry and verifies normally.  Only successes
+are cached; failures, a missing authsrv and a denied check are still
+errors.  `setclock` lets the tests move time across the ten minutes;
+production uses `Daytime`.  `authorize` decodes Basic first;
+`Calsrv.frontauth` wires `check` into a Front, and tests can still
+inject a stub `verify`.  The per-connection user for a connection's
+lifetime belongs to the front end, not this per-call module.
 
 ### 8.10 `styxauth.m`
 
@@ -1611,7 +1622,9 @@ is local (`/mnt/authsrv`, 9P, no network) and rate-limits with
 Implemented: `post` binds `#s` over the address directory, posts
 `userpasswd`, and serves one request per open by fid.  A request is
 `user\npassword\n`; a reply is `ok <version>`, `deny [why]` or
-`throttled <seconds>`.  `charge` runs before the account is examined
+`throttled <seconds>`.  `version <user>\n` asks only for the version,
+without a password and without counting an attempt.  `charge` runs
+before the account is examined
 (a missing fail file is closed, not open); `cleared` runs on success.
 The service reads `<keydb>/<user>/status`, `expire` and `secret`,
 refuses disabled and expired accounts, accepts the old secret form with
@@ -1622,9 +1635,9 @@ the service logic lives in the library so tests post it in process.
 
 `t/authsrv_test.b` builds a plain keyfs tree with `Login->secret` (and
 `oldsecret` for one account) and checks right, wrong, unknown, bad-name,
-disabled, expired, old-form upgrade, version change and the lock after
-ten failures.  It creates `/keydb` in the test root and removes
-`loginfail` first, so a run does not inherit a lock.
+disabled, expired, old-form upgrade, version lookup and change, and the
+lock after ten failures.  It creates `/keydb` in the test root and
+removes `loginfail` first, so a run does not inherit a lock.
 
 ### 8.13 `calsync.m` (sync layer)
 
@@ -2159,8 +2172,11 @@ same test checks `/.well-known/caldav` 302, `PROPFIND /` principal,
 `PROPFIND /` without auth is 401.
 
 `t/authhttp_test.b` binds `#s` over a temporary directory, serves a
-file2chan `userpasswd` (`user\npassword\n` -> `ok`/`deny`), and checks
-Basic authorize/check plus `Calsrv.frontauth` calling it.
+file2chan `userpasswd` (`user\npassword\n` -> `ok <version>`, and
+`version <user>` -> `version <n>`) with call counters, and checks Basic
+authorize/check plus `Calsrv.frontauth` calling it.  With a test clock
+it checks a cache miss, a hit, a version change, ten-minute expiry and
+that a wrong password is checked every time.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd

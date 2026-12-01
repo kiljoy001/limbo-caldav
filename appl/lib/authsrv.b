@@ -41,6 +41,11 @@ strstr(s, sub: string): int
 	return -1;
 }
 
+hasprefix(s, p: string): int
+{
+	return len s >= len p && s[0:len p] == p;
+}
+
 trim(s: string): string
 {
 	i := len s;
@@ -111,6 +116,56 @@ accountver(s: array of byte): big
 	return big (h & 16r7FFFFFFF);
 }
 
+ask(req: string): (string, string)
+{
+	fd := sys->open(addr + "/userpasswd", Sys->ORDWR);
+	if(fd == nil)
+		return ("", "authsrv: " + sys->sprint("%r"));
+	a := array of byte req;
+	n := 0;
+	while(n < len a){
+		m := sys->write(fd, a[n:], len a - n);
+		if(m <= 0){
+			fd = nil;
+			return ("", "authsrv write: " + sys->sprint("%r"));
+		}
+		n += m;
+	}
+	sys->seek(fd, big 0, Sys->SEEKSTART);
+	buf := array[256] of byte;
+	m := sys->read(fd, buf, len buf);
+	fd = nil;
+	if(m <= 0)
+		return ("", "authsrv: no reply");
+	return (trim(string buf[0:m]), nil);
+}
+
+parsereply(line: string): Reply
+{
+	(nf, f) := sys->tokenize(line, " ");
+	if(nf < 1)
+		return Reply(Deny, big 0, "authsrv: bad reply");
+	kind := hd f;
+	rest := "";
+	if(nf >= 2)
+		rest = line[len kind + 1:];
+	if(kind == "ok" || kind == "version"){
+		v := big 0;
+		if(rest != ""){
+			ok: int;
+			(v, ok) = parsebig(rest);
+			if(ok == 0)
+				return Reply(Deny, big 0, "authsrv: bad version");
+		}
+		return Reply(Ok, v, nil);
+	}
+	if(kind == "throttled")
+		return Reply(Throttled, big 0, rest);
+	if(kind == "deny")
+		return Reply(Deny, big 0, rest);
+	return Reply(Deny, big 0, "authsrv: bad reply");
+}
+
 userpasswd(user: string, password: array of byte): Reply
 {
 	if(sys == nil){
@@ -122,49 +177,25 @@ userpasswd(user: string, password: array of byte): Reply
 		return Reply(Deny, big 0, "bad user name");
 	if(hasnewline(password))
 		return Reply(Deny, big 0, "bad password");
-	fd := sys->open(addr + "/userpasswd", Sys->ORDWR);
-	if(fd == nil)
-		return Reply(Deny, big 0, "authsrv: " + sys->sprint("%r"));
-	req := array of byte (user + "\n" + string password + "\n");
-	n := 0;
-	while(n < len req){
-		m := sys->write(fd, req[n:], len req - n);
-		if(m <= 0){
-			fd = nil;
-			return Reply(Deny, big 0, "authsrv write: " + sys->sprint("%r"));
-		}
-		n += m;
+	(line, e) := ask(user + "\n" + string password + "\n");
+	if(e != nil)
+		return Reply(Deny, big 0, e);
+	return parsereply(line);
+}
+
+version(user: string): Reply
+{
+	if(sys == nil){
+		e := init(addr);
+		if(e != nil)
+			return Reply(Deny, big 0, e);
 	}
-	sys->seek(fd, big 0, Sys->SEEKSTART);
-	buf := array[256] of byte;
-	m := sys->read(fd, buf, len buf);
-	fd = nil;
-	if(m <= 0)
-		return Reply(Deny, big 0, "authsrv: no reply");
-	line := trim(string buf[0:m]);
-	(nf, f) := sys->tokenize(line, " ");
-	if(nf < 1)
-		return Reply(Deny, big 0, "authsrv: bad reply");
-	kind := hd f;
-	rest := "";
-	if(nf >= 2)
-		rest = line[len kind + 1:];
-	case kind {
-	"ok" =>
-		v := big 0;
-		if(rest != ""){
-			ok: int;
-			(v, ok) = parsebig(rest);
-			if(ok == 0)
-				return Reply(Deny, big 0, "authsrv: bad version");
-		}
-		return Reply(Ok, v, nil);
-	"throttled" =>
-		return Reply(Throttled, big 0, rest);
-	"deny" =>
-		return Reply(Deny, big 0, rest);
-	}
-	return Reply(Deny, big 0, "authsrv: bad reply");
+	if(!okname(user))
+		return Reply(Deny, big 0, "bad user name");
+	(line, e) := ask("version " + user + "\n");
+	if(e != nil)
+		return Reply(Deny, big 0, e);
+	return parsereply(line);
 }
 
 #
@@ -230,6 +261,13 @@ srvloop(io: ref Sys->FileIO, keydb: string)
 				continue;
 			}
 			line := r.buf[0:strstr(r.buf, "\n")+1];
+			t := trim(line);
+			if(hasprefix(t, "version ")){
+				user := trim(t[len "version ":]);
+				l = dropreq(l, fid);
+				rc <-= (array of byte versionreply(user, keydb), nil);
+				continue;
+			}
 			rest := r.buf[len line:];
 			if(strstr(rest, "\n") < 0){
 				rc <-= (array[0] of byte, nil);
@@ -288,6 +326,51 @@ writefile(path: string, a: array of byte)
 	fd = nil;
 }
 
+accountsecret(user, keydb: string): (array of byte, string)
+{
+	base := keydb + "/" + user;
+	(st, e) := readfile(base + "/status");
+	if(e != nil)
+		return (nil, "no account");
+	s := trim(string st);
+	if(s != "" && s != "ok")
+		return (nil, "account " + s);
+	if(daytime == nil)
+		daytime = load Daytime Daytime->PATH;
+	if(daytime != nil){
+		(xb, xe) := readfile(base + "/expire");
+		if(xe == nil){
+			xs := trim(string xb);
+			if(xs != "" && xs != "never" && isdigits(xs)){
+				(v, ok) := parsebig(xs);
+				if(ok && v <= big daytime->now())
+					return (nil, "account expired");
+			}
+		}
+	}
+	(secret, se) := readfile(base + "/secret");
+	if(se != nil)
+		return (nil, "no secret");
+	return (secret, nil);
+}
+
+versionreply(user, keydb: string): string
+{
+	if(!okname(user))
+		return "deny bad user name\n";
+	if(login == nil){
+		login = load Login Login->PATH;
+		if(login == nil)
+			return "deny no login module\n";
+	}
+	(secret, why) := accountsecret(user, keydb);
+	if(why != nil)
+		return "deny " + why + "\n";
+	if(login->secretform(secret) == 0)
+		return "deny bad secret form\n";
+	return sys->sprint("version %bd\n", accountver(secret));
+}
+
 verify(user, password, keydb: string): string
 {
 	if(!okname(user))
@@ -309,26 +392,9 @@ verify(user, password, keydb: string): string
 		return sys->sprint("throttled %d\n", secs);
 
 	base := keydb + "/" + user;
-	(st, e) := readfile(base + "/status");
-	if(e != nil)
-		return "deny no account\n";
-	s := trim(string st);
-	if(s != "" && s != "ok")
-		return "deny account " + s + "\n";
-	if(daytime != nil){
-		(xb, xe) := readfile(base + "/expire");
-		if(xe == nil){
-			xs := trim(string xb);
-			if(xs != "" && xs != "never" && isdigits(xs)){
-				(v, ok) := parsebig(xs);
-				if(ok && v <= big daytime->now())
-					return "deny account expired\n";
-			}
-		}
-	}
-	(secret, se) := readfile(base + "/secret");
-	if(se != nil)
-		return "deny no secret\n";
+	(secret, why) := accountsecret(user, keydb);
+	if(why != nil)
+		return "deny " + why + "\n";
 	form := login->secretform(secret);
 	pw := array of byte password;
 	if(form == Login->Oldform){

@@ -41,6 +41,19 @@ epoch(): string
 	return s;
 }
 
+fakenpass, fakenver, fakeversion: int;
+clocknow: int;
+
+clockf(): int
+{
+	return clocknow;
+}
+
+hasprefix(s, p: string): int
+{
+	return len s >= len p && s[0:len p] == p;
+}
+
 authfake(fio: ref Sys->FileIO)
 {
 	req := "";
@@ -51,8 +64,19 @@ authfake(fio: ref Sys->FileIO)
 				continue;
 			reply := "deny\n";
 			(nf, lines) := sys->tokenize(req, "\n");
-			if(nf >= 2 && hd lines == "ann" && hd tl lines == "secret")
-				reply = "ok\n";
+			if(nf >= 1){
+				first := hd lines;
+				if(hasprefix(first, "version ")){
+					fakenver++;
+					if(first[len "version ":] == "ann")
+						reply = sys->sprint("version %d\n", fakeversion);
+				}else{
+					fakenpass++;
+					if(nf >= 2 && first == "ann" &&
+					   hd tl lines == "secret")
+						reply = sys->sprint("ok %d\n", fakeversion);
+				}
+			}
 			rc <-= (array of byte reply, nil);
 			req = "";
 		(nil, data, nil, wc) := <-fio.write =>
@@ -95,6 +119,9 @@ init(nil: ref Draw->Context, nil: list of string)
 	spawn authfake(fio);
 	if((e := authhttp->init(dir)) != "")
 		raise "fail:init:" + e;
+	fakeversion = 7;
+	clocknow = 1000000;
+	authhttp->setclock(clockf);
 
 	r: Result;
 	r = authhttp->authorize("Basic YW5uOnNlY3JldA==");
@@ -139,6 +166,47 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.asserteq(f.verify("ann", "secret"), 1, "frontauth good");
 		t.asserteq(f.verify("ann", "wrong"), 0, "frontauth bad");
 	}
+
+	# ten-minute cache: a hit checks the account version and skips the
+	# password check; a changed version or an old entry checks again
+	hdr := "Basic YW5uOnNlY3JldA==";
+	clocknow += 601;
+	pn := fakenpass;
+	vn := fakenver;
+	r = authhttp->authorize(hdr);
+	t.assertseq(r.user, "ann", "cache miss user");
+	t.asserteq(fakenpass, pn+1, "cache miss checks password");
+	t.asserteq(fakenver, vn, "cache miss no version call");
+	r = authhttp->authorize(hdr);
+	t.assertseq(r.user, "ann", "cache hit user");
+	t.asserteq(fakenpass, pn+1, "cache hit no password check");
+	t.asserteq(fakenver, vn+1, "cache hit checks version");
+
+	fakeversion = 8;
+	r = authhttp->authorize(hdr);
+	t.assertseq(r.user, "ann", "stale version user");
+	t.asserteq(fakenpass, pn+2, "stale version rechecks password");
+	t.asserteq(fakenver, vn+2, "stale version checked version");
+	r = authhttp->authorize(hdr);
+	t.assertseq(r.user, "ann", "new version cached user");
+	t.asserteq(fakenpass, pn+2, "new version no password check");
+	t.asserteq(fakenver, vn+3, "new version hit");
+
+	clocknow += 601;
+	r = authhttp->authorize(hdr);
+	t.assertseq(r.user, "ann", "expired entry user");
+	t.asserteq(fakenpass, pn+3, "expired entry checks password");
+	t.asserteq(fakenver, vn+3, "expired entry no version call");
+
+	wn := fakenpass;
+	tn := fakenver;
+	clocknow += 601;
+	r = authhttp->authorize("Basic YW5uOndyb25n");
+	t.assert(r.user == "" && r.err != nil, "bad credential first");
+	r = authhttp->authorize("Basic YW5uOndyb25n");
+	t.assert(r.user == "" && r.err != nil, "bad credential second");
+	t.asserteq(fakenpass, wn+2, "bad credentials checked each time");
+	t.asserteq(fakenver, tn, "bad credentials not version checked");
 
 	testing->reap();
 	finish(t);

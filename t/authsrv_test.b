@@ -127,6 +127,13 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(r.status, Authsrv->Ok, "right password");
 	t.assert(r.version != big 0, "account version");
 	v1 := r.version;
+	r = authsrv->version("ann");
+	t.asserteq(r.status, Authsrv->Ok, "version lookup");
+	t.assert(r.version == v1, "version matches check");
+	r = authsrv->version("nobody");
+	t.asserteq(r.status, Authsrv->Deny, "version unknown user");
+	r = authsrv->version("a/b");
+	t.asserteq(r.status, Authsrv->Deny, "version bad name");
 	r = authsrv->userpasswd("ann", array of byte "wrong");
 	t.asserteq(r.status, Authsrv->Deny, "wrong password");
 	r = authsrv->userpasswd("nobody", array of byte "secret");
@@ -149,6 +156,8 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = authsrv->userpasswd("ann", array of byte "second");
 	t.asserteq(r.status, Authsrv->Ok, "changed password");
 	t.assert(r.version != v1, "version changes with secret");
+	r = authsrv->version("ann");
+	t.assert(r.version != v1, "version lookup changes");
 
 	# ten failures lock the name; the next attempt is throttled
 	for(i := 0; i < 10; i++)

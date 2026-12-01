@@ -11,4 +11,7 @@ Authhttp: module
 	check:	fn(user, pass: string): Result;
 	# the Basic challenge
 	challenge: fn(): (string, string);
+
+	# a clock for tests; nil restores the system clock
+	setclock: fn(now: ref fn(): int);
 };

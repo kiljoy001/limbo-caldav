@@ -9,6 +9,8 @@ Authsrv: module
 	# verify user and password against keyfs; version identifies the
 	# account secret, so a password change changes it
 	userpasswd: fn(user: string, password: array of byte): Reply;
+	# the account version alone, without checking a password
+	version: fn(user: string): Reply;
 
 	# service side: post userpasswd at addr, serving the keyfs tree
 	# keydb.  Runs as the keyfs owner; returns nil or why.
