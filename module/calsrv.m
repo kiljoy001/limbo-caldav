@@ -1,3 +1,5 @@
+include "httpd.m";
+
 Calsrv: module
 {
 	PATH: con "/dis/lib/calsrv.dis";
@@ -41,4 +43,15 @@ Calsrv: module
 	basicuser:	fn(hdr: string): (string, string, int);
 	loadacl:	fn(root: string): (ref Acl, string);
 	bind:	fn(a: ref Acl, user, path, method: string): int;
+
+	# HTTP front end: Basic decode, ACL bind, then the calsrv method.
+	Front: adt {
+		srv:	ref Server;
+		acl:	ref Acl;
+		verify:	ref fn(user, pass: string): int;
+
+		serve:	fn(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response;
+	};
+	front:	fn(srv: ref Server, acl: ref Acl,
+		   verify: ref fn(user, pass: string): int): ref Front;
 };

@@ -20,6 +20,8 @@ Zone: import tz;
 
 include "calsrv.m";
 
+	httpd: Httpd;
+
 strstr(s, sub: string): int
 {
 	for(i := 0; i+len sub <= len s; i++)
@@ -943,4 +945,100 @@ bind(a: ref Acl, user, path, method: string): int
 	}else if(strstr(perm, "r") < 0)
 		return 403;
 	return 200;
+}
+
+front(srv: ref Server, acl: ref Acl,
+      verify: ref fn(user, pass: string): int): ref Front
+{
+	return ref Front(srv, acl, verify);
+}
+
+reqhdr(r: ref Httpd->Request, name: string): string
+{
+	want := lower(name);
+	for(l := r.headers; l != nil; l = tl l)
+		if(lower((hd l).name) == want)
+			return (hd l).value;
+	return nil;
+}
+
+statusresp(status: int, msg: string): ref Httpd->Response
+{
+	return ref Httpd->Response(status, "", nil, array of byte msg);
+}
+
+atoi(s: string): int
+{
+	if(s == nil || s == "")
+		return 0;
+	v := 0;
+	for(i := 0; i < len s; i++){
+		if(s[i] < '0' || s[i] > '9')
+			return 0;
+		v = v*10 + int (s[i] - '0');
+	}
+	return v;
+}
+
+Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
+{
+	if(r.method == "OPTIONS"){
+		cr := f.srv.options("");
+		return convert(cr);
+	}
+	ah := reqhdr(r, "Authorization");
+	user, pass: string;
+	ok: int;
+	(user, pass, ok) = basicuser(ah);
+	if(ok == 0 || f.verify == nil || f.verify(user, pass) == 0){
+		authh: list of ref Httpd->Header;
+		authh = ref Httpd->Header("WWW-Authenticate",
+			"Basic realm=\"limbo-caldav\"") :: nil;
+		return ref Httpd->Response(401, "", authh, array of byte "Unauthorized\n");
+	}
+	b := bind(f.acl, user, r.target, r.method);
+	if(b != 200)
+		return statusresp(b, "Forbidden\n");
+	pfx := "/calendars/" + user + "/";
+	local := "/calendars/local/" + r.target[len pfx:];
+	case r.method {
+	"GET" or "HEAD" =>
+		cr := f.srv.get(user, local);
+		if(r.method == "HEAD")
+			cr.body = nil;
+		return convert(cr);
+	"PUT" =>
+		return convert(f.srv.put(user, local, r.body,
+			reqhdr(r, "If-Match"), reqhdr(r, "If-None-Match")));
+	"DELETE" =>
+		return convert(f.srv.delete(user, local, reqhdr(r, "If-Match")));
+	"PROPFIND" =>
+		depth := 0;
+		ds := reqhdr(r, "Depth");
+		if(ds != nil && ds == "infinity")
+			depth = -1;
+		else if(ds != nil)
+			depth = atoi(ds);
+		return convert(f.srv.propfind(user, local, depth));
+	"PROPPATCH" =>
+		return convert(f.srv.proppatch(user, local, r.body));
+	"MKCALENDAR" =>
+		return convert(f.srv.mkcalendar(user, local, r.body));
+	"REPORT" =>
+		return convert(f.srv.report(user, local, r.body));
+	}
+	methodh: list of ref Httpd->Header;
+	methodh = ref Httpd->Header("Allow",
+		"OPTIONS, GET, HEAD, PROPFIND, PROPPATCH, REPORT, PUT, DELETE, MKCALENDAR") :: nil;
+	return ref Httpd->Response(405, "", methodh, array of byte "Method Not Allowed\n");
+}
+
+convert(cr: ref Response): ref Httpd->Response
+{
+	if(cr == nil)
+		return statusresp(500, "Server error\n");
+	hs: list of ref Httpd->Header;
+	for(l := cr.headers; l != nil; l = tl l)
+		hs = ref Httpd->Header((hd l).name, (hd l).value) :: hs;
+	return ref Httpd->Response(cr.status, "", hs, cr.body);
 }

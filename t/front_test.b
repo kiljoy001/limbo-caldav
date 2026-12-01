@@ -1,0 +1,234 @@
+implement FrontTest;
+
+# End-to-end HTTP front end over an in-process pipe pair: Basic auth,
+# store/acl binding, calsrv methods.  No socket.
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "testing.m";
+	testing: Testing;
+	T: import testing;
+
+include "caldev.m";
+	caldev: Caldev;
+	Store, Entry: import caldev;
+
+include "calsrv.m";
+	calsrv: Calsrv;
+	Server, Front, Acl: import calsrv;
+
+FrontTest: module {
+	init: fn(ctxt: ref Draw->Context, args: list of string);
+};
+
+httpd: Httpd;
+gfront: ref Front;
+
+event(uid, summary: string): array of byte
+{
+	return array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"+
+		"PRODID:-//limbo-caldav//EN\r\nBEGIN:VEVENT\r\nUID:"+uid+"\r\n"+
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260115T090000Z\r\n"+
+		"DTEND:20260115T100000Z\r\nSUMMARY:"+summary+"\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n");
+}
+
+epoch(): string
+{
+	fd := sys->open("/dev/time", Sys->OREAD);
+	if(fd == nil)
+		return "0";
+	buf := array[64] of byte;
+	n := sys->read(fd, buf, len buf);
+	s := string buf[0:n];
+	for(i := 0; i < len s; i++)
+		if(s[i] < '0' || s[i] > '9')
+			return s[0:i];
+	return s;
+}
+
+verify(user, pass: string): int
+{
+	return pass == "secret" && (user == "ann" || user == "bob");
+}
+
+servefront(r: ref Httpd->Request): ref Httpd->Response
+{
+	return gfront.serve(r);
+}
+
+runfront(rfd, wfd: ref Sys->FD, done: chan of string)
+{
+	done <-= httpd->serveconn(rfd, wfd, servefront, nil);
+}
+
+readresp(fd: ref Sys->FD): string
+{
+	buf := array[8192] of byte;
+	n := 0;
+	cl := -1;
+	hdr := -1;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		s := string buf[0:n];
+		if(hdr < 0)
+			hdr = strstr(s, "\r\n\r\n");
+		if(hdr >= 0 && cl < 0){
+			i := strstr(s, "Content-Length: ");
+			if(i >= 0){
+				j := i + len "Content-Length: ";
+				cl = 0;
+				while(j < len s && s[j] >= '0' && s[j] <= '9'){
+					cl = cl*10 + int (s[j] - '0');
+					j++;
+				}
+			}
+		}
+		if(hdr >= 0 && cl >= 0 && n >= hdr+4+cl)
+			break;
+	}
+	return string buf[0:n];
+}
+
+roundtrip(req: string): string
+{
+	c2s := array[2] of ref Sys->FD;
+	s2c := array[2] of ref Sys->FD;
+	if(sys->pipe(c2s) < 0 || sys->pipe(s2c) < 0)
+		return "";
+	done := chan of string;
+	spawn runfront(c2s[0], s2c[1], done);
+	sys->write(c2s[1], array of byte req, len req);
+	c2s[1] = nil;
+	out := readresp(s2c[0]);
+	<-done;
+	return out;
+}
+
+etagof(resp: string): string
+{
+	i := strstr(resp, "ETag: ");
+	if(i < 0)
+		return "";
+	i += len "ETag: ";
+	j := i;
+	while(j < len resp && resp[j] != '\r' && resp[j] != '\n')
+		j++;
+	return resp[i:j];
+}
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+init(nil: ref Draw->Context, nil: list of string)
+{
+	sys = load Sys Sys->PATH;
+	testing = load Testing Testing->PATH;
+	caldev = load Caldev Caldev->PATH;
+	calsrv = load Calsrv Calsrv->PATH;
+	httpd = load Httpd Httpd->PATH;
+	if(testing == nil || caldev == nil || calsrv == nil || httpd == nil)
+		raise "fail:load";
+	testing->init();
+
+	root := "/tmp/front-" + epoch();
+	sys->create(root, Sys->OREAD, 8r777|Sys->DMDIR);
+	st: ref Store;
+	serr: string;
+	(st, serr) = caldev->initstore(root);
+	if(st == nil)
+		raise "fail:store:" + serr;
+	se: ref Entry;
+	(se, serr) = caldev->write(st, "cal", "a", event("a", "Seed"));
+	if(serr != nil)
+		raise "fail:seed:" + serr;
+	afd := sys->create(root + "/acl", Sys->OWRITE, 8r600);
+	if(afd != nil){
+		sys->fprint(afd, "ann cal rw\nbob cal r\n");
+		afd = nil;
+	}
+	a: ref Acl;
+	(a, serr) = calsrv->loadacl(root);
+	srv: ref Server;
+	(srv, serr) = calsrv->open(root, "http://127.0.0.1:5232");
+	if(srv == nil)
+		raise "fail:open:" + serr;
+	gfront = calsrv->front(srv, a, verify);
+
+	t := testing->newT("http front end");
+	ann := "Authorization: Basic YW5uOnNlY3JldA==\r\n";
+	bob := "Authorization: Basic Ym9iOnNlY3JldA==\r\n";
+
+	resp := roundtrip("GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 401 Unauthorized\r\n") == 0, "no auth 401");
+	t.assert(strstr(resp, "WWW-Authenticate: Basic realm=\"limbo-caldav\"") > 0, "basic challenge");
+	resp = roundtrip("GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\nAuthorization: Basic d3Jvbmc=\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 401 Unauthorized\r\n") == 0, "bad password 401");
+
+	body := string event("b", "Made");
+	put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"If-None-Match: *\r\nContent-Length: " + string len body +
+		"\r\nConnection: close\r\n\r\n" + body;
+	resp = roundtrip(put);
+	t.assert(strstr(resp, "HTTP/1.1 201 Created\r\n") == 0, "put 201");
+	etag := etagof(resp);
+	t.assert(etag != nil && etag != "", "put etag");
+
+	resp = roundtrip("GET /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann + "Connection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 200 OK\r\n") == 0, "get 200");
+	t.assert(strstr(resp, "UID:b") > 0, "get body");
+
+	resp = roundtrip("PROPFIND /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "propfind 207");
+	t.assert(strstr(resp, "getetag") > 0 && strstr(resp, "b.ics") > 0, "propfind listing");
+
+	rep := "<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"/></C:comp-filter></C:filter></C:calendar-query>";
+	resp = roundtrip("REPORT /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Type: application/xml\r\nContent-Length: " + string len rep +
+		"\r\nConnection: close\r\n\r\n" + rep);
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "report 207");
+	t.assert(strstr(resp, "UID:b") > 0, "report data");
+
+	resp = roundtrip("PUT /calendars/bob/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + bob +
+		"Content-Length: " + string len body + "\r\nConnection: close\r\n\r\n" + body);
+	t.assert(strstr(resp, "HTTP/1.1 403 Forbidden\r\n") == 0, "read-only put 403");
+	resp = roundtrip("GET /calendars/bob/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + bob + "Connection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 200 OK\r\n") == 0, "bob get 200");
+
+	resp = roundtrip("GET /calendars/ann/other/a.ics HTTP/1.1\r\nHost: x\r\n" + ann + "Connection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 403 Forbidden\r\n") == 0, "ungranted collection 403");
+
+	resp = roundtrip("DELETE /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"If-Match: " + etag + "\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 204 No Content\r\n") == 0, "delete 204");
+	resp = roundtrip("GET /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann + "Connection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 404 Not Found\r\n") == 0, "deleted get 404");
+
+	finish(t);
+}
+
+finish(t: ref Testing->T)
+{
+	if(testing->done(t)){
+		testing->summary(1, 0, 0);
+		return;
+	}
+	if(t.skipped){
+		testing->summary(0, 0, 1);
+		return;
+	}
+	testing->summary(1, 1, 0);
+	raise "fail:front tests failed";
+}

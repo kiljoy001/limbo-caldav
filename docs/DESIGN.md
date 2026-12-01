@@ -1315,10 +1315,23 @@ Calsrv: module
 				   body: array of byte): ref Response;
 		report:	fn(s: self ref Server, user, path: string,
 			   body: array of byte): ref Response;
+		proppatch:	fn(s: self ref Server, user, path: string,
+				   body: array of byte): ref Response;
 	};
 
 	open:	fn(root, base: string): (ref Server, string);
 	hdr:	fn(r: ref Response, name: string): string;
+	basicuser:	fn(hdr: string): (string, string, int);
+	loadacl:	fn(root: string): (ref Acl, string);
+	bind:	fn(a: ref Acl, user, path, method: string): int;
+	Front: adt {
+		srv:	ref Server;
+		acl:	ref Acl;
+		verify:	ref fn(user, pass: string): int;
+		serve:	fn(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response;
+	};
+	front:	fn(srv: ref Server, acl: ref Acl,
+		   verify: ref fn(user, pass: string): int): ref Front;
 }
 ```
 
@@ -1360,11 +1373,13 @@ an external compaction is seen.  `delete` on a collection
 removes every object and its metadata.  The request body is read only
 for the report kind, displayname, sync token, component filter, time
 range, expand and PROPPATCH properties; an HTTP front end is still
-absent.  The front end that will call these methods, including request
-limits, Basic auth to `store/acl`, and TLS, is specified in §5.5.
-`basicuser`, `loadacl` and `bind` are the pure auth-binding helpers:
-decode `Authorization: Basic`, read `store/acl`, and return
-200/403/404 for an authenticated user, path and method.
+absent.  The front end is `Calsrv.Front`: it decodes Basic, calls the
+injected `verify(user,password)` (the authsrv stub in tests), applies
+`bind`, rewrites `/calendars/<user>/...` to the local store path, calls
+the method and converts the Response to an Httpd Response.  `basicuser`,
+`loadacl` and `bind` are the pure auth-binding helpers.  Request limits,
+connection reuse and TLS are in §5.5; the front end is exercised through
+in-process pipes, with no listener.
 
 ### 8.7 `caldav.m` (client)
 
@@ -2098,6 +2113,11 @@ rendering (status, Server, Date, Connection, Content-Length, 204 no
 body).  `serveconn` is exercised over two in-process pipes: a first
 request is answered keep-alive, a second with `Connection: close`
 ends the loop.
+
+`t/front_test.b` wires `serveconn` to `Calsrv.Front` over pipes: a
+missing/bad password is 401 with the Basic challenge, ann PUT/GET/
+PROPFIND/REPORT/DELETE succeed, bob gets 403 on PUT and 200 on GET, and
+an ungranted collection is 403.  `verify` is the authsrv stub.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
