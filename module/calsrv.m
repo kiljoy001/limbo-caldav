@@ -23,6 +23,8 @@ Calsrv: module
 				   depth: int): ref Response;
 		mkcalendar:	fn(s: self ref Server, user, path: string,
 				   body: array of byte): ref Response;
+		proppatch:	fn(s: self ref Server, user, path: string,
+				   body: array of byte): ref Response;
 		report:	fn(s: self ref Server, user, path: string,
 			   body: array of byte): ref Response;
 	};

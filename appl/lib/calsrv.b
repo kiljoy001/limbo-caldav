@@ -170,7 +170,8 @@ xmlresp(status: int, body: string): ref Response
 xmlhead(): string
 {
 	return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
-		"<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">";
+		"<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"" +
+		" xmlns:A=\"http://apple.com/ns/ical/\">";
 }
 
 collresp(s: ref Server, coll: string): string
@@ -181,6 +182,19 @@ collresp(s: ref Server, coll: string): string
 	if(m != nil && m.displayname != nil && m.displayname != "")
 		dn = m.displayname;
 	head := string caldev->head(s.store);
+	extra := "";
+	if(m != nil){
+		if(m.description != nil && m.description != "")
+			extra += "<C:calendar-description>" + xescp(m.description) +
+				"</C:calendar-description>";
+		if(m.color != nil && m.color != "")
+			extra += "<A:calendar-color>" + xescp(m.color) + "</A:calendar-color>";
+		if(m.order != nil && m.order != "")
+			extra += "<A:calendar-order>" + xescp(m.order) + "</A:calendar-order>";
+		if(m.timezone != nil && m.timezone != "")
+			extra += "<C:calendar-timezone>" + xescp(m.timezone) +
+				"</C:calendar-timezone>";
+	}
 	return "<D:response><D:href>" + xescp(collhref(coll)) + "</D:href>" +
 		"<D:propstat><D:prop>" +
 		"<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>" +
@@ -190,6 +204,7 @@ collresp(s: ref Server, coll: string): string
 		"</D:supported-calendar-component-set>" +
 		"<D:getctag>\"" + xescp(coll) + "-" + head + "\"</D:getctag>" +
 		"<D:sync-token>" + xescp(coll) + "/" + head + "</D:sync-token>" +
+		extra +
 		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
 }
 
@@ -236,6 +251,11 @@ parseuint(s: string): (big, int)
 		v = v*big 10 + big (int s[i] - '0');
 	}
 	return (v, 1);
+}
+
+hastag(body, tag: string): int
+{
+	return strstr(body, tag) >= 0;
 }
 
 xmlattr(body, tag, name: string): string
@@ -506,6 +526,69 @@ Server.mkcalendar(s: self ref Server, user, path: string,
 		ref Meta(dn, "", "", "", "", nil)) != nil)
 		return resp(500, nil, nil, nil);
 	return resp(201, nil, nil, nil);
+}
+
+Server.proppatch(s: self ref Server, user, path: string,
+	body: array of byte): ref Response
+{
+	user = user;
+	(coll, ok) := parsecollection(path);
+	if(!ok || !hascollection(s, coll))
+		return resp(404, nil, nil, nil);
+	req := "";
+	if(body != nil)
+		req = string body;
+	if(req == "")
+		return resp(400, nil, nil, nil);
+	protected := array[] of {
+		"getetag", "resourcetype", "getcontentlength", "getcontenttype",
+		"sync-token", "getctag", "supported-calendar-component-set"
+	};
+	for(i := 0; i < len protected; i++)
+		if(hastag(req, protected[i]))
+			return xmlresp(403,
+				"<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>");
+	m: ref Meta;
+	(m, nil) = caldev->meta(s.store, coll);
+	dn := m.displayname;
+	desc := m.description;
+	color := m.color;
+	order := m.order;
+	zone := m.timezone;
+	remove := strstr(req, "remove") >= 0;
+	if(hastag(req, "displayname")){
+		dn = xmltext(req, "displayname");
+		if(remove)
+			dn = "";
+	}
+	if(hastag(req, "calendar-description")){
+		desc = xmltext(req, "calendar-description");
+		if(remove)
+			desc = "";
+	}
+	if(hastag(req, "calendar-color")){
+		color = xmltext(req, "calendar-color");
+		if(remove)
+			color = "";
+	}
+	if(hastag(req, "calendar-order")){
+		order = xmltext(req, "calendar-order");
+		if(remove)
+			order = "";
+	}
+	if(hastag(req, "calendar-timezone")){
+		zone = xmltext(req, "calendar-timezone");
+		if(remove)
+			zone = "";
+	}
+	if(caldev->setmeta(s.store, coll,
+		ref Meta(dn, desc, color, order, zone, m.comps)) != nil)
+		return resp(500, nil, nil, nil);
+	out := xmlhead() + "<D:response><D:href>" + xescp(collhref(coll)) +
+		"</D:href><D:propstat><D:prop><D:displayname/></D:prop>" +
+		"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>" +
+		"</D:multistatus>";
+	return xmlresp(207, out);
 }
 
 Server.report(s: self ref Server, user, path: string,

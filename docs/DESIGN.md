@@ -1224,12 +1224,18 @@ present, a UTC `time-range`; objects whose recurrence set does not
 overlap are omitted.  `C:expand` (with a range) returns one VCALENDAR
 per object containing one component per instance with `RECURRENCE-ID`,
 `DTSTART`, `DTEND`, summary, location and status.  A malformed or
-reversed range is 400.  `sync-collection`: an empty token lists all live
+reversed range is 400.  `proppatch` sets or removes displayname,
+calendar-description, calendar-color, calendar-order and
+calendar-timezone through `Caldev.setmeta` and returns 207; a
+protected property such as getetag or sync-token is 403 with
+`cannot-modify-protected-property`, and the change appears in a later
+PROPFIND.  `sync-collection`: an empty token lists all live
 objects; `<collection>/<seq>` returns changes after `seq`, with 404
 responses for deletions and a new token.  `delete` on a collection
 removes every object and its metadata.  The request body is read only
 for the report kind, displayname, sync token, component filter, time
-range and expand; PROPPATCH and an HTTP front end are still absent.
+range, expand and PROPPATCH properties; an HTTP front end is still
+absent.
 
 ### 8.7 `caldav.m` (client)
 

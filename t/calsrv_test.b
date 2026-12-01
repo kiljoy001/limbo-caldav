@@ -186,6 +186,19 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = s.report("local", "/calendars/local/cal/", array of byte qbad);
 	t.asserteq(r.status, 400, "bad time range");
 
+	# PROPPATCH changes collection metadata and refuses protected props.
+	pp := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Renamed</D:displayname><C:calendar-description>Desc</C:calendar-description><A:calendar-color>#112233</A:calendar-color></D:prop></D:set></D:propertyupdate>";
+	r = s.proppatch("local", "/calendars/local/cal/", array of byte pp);
+	t.asserteq(r.status, 207, "proppatch status");
+	r = s.propfind("local", "/calendars/local/cal/", 0);
+	t.assert(strstr(string r.body, "Renamed") >= 0, "proppatch displayname");
+	t.assert(strstr(string r.body, "Desc") >= 0, "proppatch description");
+	t.assert(strstr(string r.body, "#112233") >= 0, "proppatch color");
+	ppbad := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\"><D:set><D:prop><D:getetag>x</D:getetag></D:prop></D:set></D:propertyupdate>";
+	r = s.proppatch("local", "/calendars/local/cal/", array of byte ppbad);
+	t.asserteq(r.status, 403, "proppatch protected");
+	t.assert(strstr(string r.body, "cannot-modify-protected-property") >= 0, "proppatch protected tag");
+
 	# sync-collection: initial token, then delta add and delete.
 	req := "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
 	r = s.report("local", "/calendars/local/cal/", array of byte req);
