@@ -131,23 +131,51 @@ case $code in
 	;;
 esac
 
+code=$(curl -s -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X MKCALENDAR -H 'Content-Type: application/xml' \
+	--data '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:set><D:prop><D:displayname>Sync</D:displayname></D:prop></D:set></C:mkcalendar>' \
+	"http://127.0.0.1:$port/$user/sync/")
+case $code in
+201|405) ;;
+*)
+	echo "caldav_test: second MKCALENDAR returned $code" >&2
+	exit 1
+	;;
+esac
+pull=$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//limbo-caldav//EN\r\nBEGIN:VEVENT\r\nUID:pull1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260114T090000Z\r\nDTEND:20260114T100000Z\r\nSUMMARY:Pulled\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+code=$(printf '%s' "$pull" | curl -s -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X PUT -H 'Content-Type: text/calendar; charset=utf-8' --data-binary @- \
+	"http://127.0.0.1:$port/$user/sync/pull1.ics")
+case $code in
+201|204) ;;
+*)
+	echo "caldav_test: sync seed PUT returned $code" >&2
+	exit 1
+	;;
+esac
+
 mkdir -p "$root/tmp/opencode" "$root/dis/lib" "$root/t"
 cat > "$root/tmp/opencode/caldav.conf" <<EOF
 url=http://127.0.0.1:$port/$user/cal/
+sync_url=http://127.0.0.1:$port/$user/sync/
 user=$user
 pass=$pass
 EOF
 
-cp "$repo/module/caldav.m" "$root/module/"
+cp "$repo/module/caldav.m" "$repo/module/calsync.m" "$root/module/"
 
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldav.dis" \
 	"$repo/appl/lib/caldav.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/calsync.dis" \
+	"$repo/appl/lib/calsync.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/caldav_test.dis" \
 	"$repo/t/caldav_test.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/calsync_test.dis" \
+	"$repo/t/calsync_test.b"
 
 log=$tmp/tests.log
 set +e
-"$root/emu" -r "$root" /dis/sh.dis -c '/dis/limbtest.dis /t/caldav_test.dis' \
+"$root/emu" -r "$root" /dis/sh.dis -c '/dis/limbtest.dis /t/caldav_test.dis /t/calsync_test.dis' \
 	> "$log" 2>&1
 status=$?
 set -e

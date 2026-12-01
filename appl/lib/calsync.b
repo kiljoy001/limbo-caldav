@@ -1,0 +1,479 @@
+implement Calsync;
+
+# Federation between one local caldev collection and one CalDAV
+# collection.  Pull uses RFC 6578 sync-collection, push uses PUT and
+# DELETE with If-Match, and a conflict keeps the local body under
+# federation/conflict/ while the server's body wins locally.
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "caldev.m";
+	caldev: Caldev;
+	Store, Entry, Change: import caldev;
+
+include "caldav.m";
+	caldav: Caldav;
+	Client, Item: import caldav;
+
+include "calsync.m";
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+hassuffix(s, suf: string): int
+{
+	return len s >= len suf && s[len s-len suf:] == suf;
+}
+
+validname(s: string): int
+{
+	if(len s == 0 || len s > 200 || s == "." || s == ".." || s[0] == '.')
+		return 0;
+	for(i := 0; i < len s; i++){
+		c := s[i];
+		if(c == '/' || c == 0 || c < 32 || c == 127)
+			return 0;
+	}
+	return 1;
+}
+
+ensuredir(path: string)
+{
+	if(sys->open(path, Sys->OREAD) != nil)
+		return;
+	sys->create(path, Sys->OREAD, 8r777|Sys->DMDIR);
+}
+
+readwhole(path: string): (array of byte, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	(ok, d) := sys->fstat(fd);
+	if(ok < 0)
+		return (nil, sys->sprint("%r"));
+	buf := array[int d.length + 1] of byte;
+	n := 0;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		if(n == len buf){
+			nb := array[len buf * 2] of byte;
+			nb[0:] = buf;
+			buf = nb;
+		}
+	}
+	return (buf[0:n], nil);
+}
+
+writewhole(path: string, data: array of byte): string
+{
+	fd := sys->create(path, Sys->OWRITE|Sys->OTRUNC, 8r666);
+	if(fd == nil)
+		return sys->sprint("%r");
+	n := 0;
+	while(n < len data){
+		m := sys->write(fd, data[n:], len data - n);
+		if(m <= 0){
+			fd = nil;
+			return sys->sprint("%r");
+		}
+		n += m;
+	}
+	fd = nil;
+	return nil;
+}
+
+appendfile(path: string, data: array of byte): string
+{
+	fd := sys->open(path, Sys->OWRITE);
+	if(fd == nil)
+		fd = sys->create(path, Sys->OWRITE, 8r666);
+	if(fd == nil)
+		return sys->sprint("%r");
+	sys->seek(fd, big 0, Sys->SEEKEND);
+	sys->write(fd, data, len data);
+	fd = nil;
+	return nil;
+}
+
+fields(s: string): array of string
+{
+	(n, l) := sys->tokenize(s, " \t\r");
+	n = n;
+	a: array of string;
+	for(; l != nil; l = tl l)
+		a = addstr(a, hd l);
+	return a;
+}
+
+addstr(a: array of string, s: string): array of string
+{
+	n := array[len a + 1] of string;
+	n[0:] = a;
+	n[len a] = s;
+	return n;
+}
+
+uidof(href: string): string
+{
+	s := href;
+	i := strstr(s, "?");
+	if(i >= 0)
+		s = s[0:i];
+	i = strstr(s, "#");
+	if(i >= 0)
+		s = s[0:i];
+	while(hassuffix(s, "/"))
+		s = s[0:len s-1];
+	i = len s;
+	while(i > 0 && s[i-1] != '/')
+		i--;
+	u := s[i:];
+	if(hassuffix(u, ".ics"))
+		u = u[0:len u-4];
+	return u;
+}
+
+hrefof(s: ref Sync, uid: string): string
+{
+	base := s.client.col.url;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	return base + uid + ".ics";
+}
+
+finditem(a: array of ref Item, href: string): ref Item
+{
+	uid := uidof(href);
+	for(i := 0; i < len a; i++)
+		if(a[i] != nil && uidof(a[i].href) == uid)
+			return a[i];
+	return nil;
+}
+
+statepath(s: ref Sync): string
+{
+	return s.store.st.root + "/federation/" + s.name + "/state";
+}
+
+baseetag(s: ref Sync, uid: string): string
+{
+	for(l := s.base; l != nil; l = tl l)
+		if((hd l).t0 == uid)
+			return (hd l).t1;
+	return "";
+}
+
+setbase(s: ref Sync, uid, etag: string)
+{
+	n: list of (string, string);
+	for(l := s.base; l != nil; l = tl l)
+		if((hd l).t0 != uid)
+			n = hd l :: n;
+	n = (uid, etag) :: n;
+	s.base = n;
+}
+
+dropbase(s: ref Sync, uid: string)
+{
+	n: list of (string, string);
+	for(l := s.base; l != nil; l = tl l)
+		if((hd l).t0 != uid)
+			n = hd l :: n;
+	s.base = n;
+}
+
+# Keep the losing local body; the caller has already counted the
+# conflict.  tag makes the name unique within a run.
+saveloser(s: ref Sync, uid: string, data: array of byte, tag: big): string
+{
+	if(data == nil)
+		return nil;
+	dir := s.store.st.root + "/federation/conflict/" + s.name;
+	ensuredir(s.store.st.root + "/federation");
+	ensuredir(s.store.st.root + "/federation/conflict");
+	ensuredir(dir);
+	name := dir + "/" + uid + "." + string tag + ".ics";
+	return writewhole(name, data);
+}
+
+loadstate(s: ref Sync)
+{
+	(data, err) := readwhole(statepath(s));
+	if(err != nil || data == nil)
+		return;
+	(nl, lines) := sys->tokenize(string data, "\n");
+	nl = nl;
+	for(; lines != nil; lines = tl lines){
+		f := fields(hd lines);
+		if(len f < 2)
+			continue;
+		case f[0] {
+		"token" => s.token = f[1];
+		"cursor" => s.cursor = big f[1];
+		"base" =>
+			if(len f >= 3)
+				setbase(s, f[1], f[2]);
+		}
+	}
+}
+
+savestate(s: ref Sync): string
+{
+	buf := "token " + s.token + "\n" + "cursor " + string s.cursor + "\n";
+	for(l := s.base; l != nil; l = tl l)
+		buf += "base " + (hd l).t0 + " " + (hd l).t1 + "\n";
+	return writewhole(statepath(s), array of byte buf);
+}
+
+nowstr(): string
+{
+	fd := sys->open("/dev/time", Sys->OREAD);
+	if(fd == nil)
+		return "0";
+	buf := array[64] of byte;
+	n := sys->read(fd, buf, len buf);
+	s := string buf[0:n];
+	for(i := 0; i < len s; i++)
+		if(s[i] < '0' || s[i] > '9')
+			return s[0:i];
+	return s;
+}
+
+logrun(s: ref Sync, r: ref Result)
+{
+	line := nowstr() + " pulled=" + string r.pulled + " pushed=" + string r.pushed +
+		" deleted=" + string r.deleted + " removed=" + string r.removed +
+		" conflicts=" + string r.conflicts + "\n";
+	appendfile(s.store.st.root + "/federation/" + s.name + "/log", array of byte line);
+}
+
+open(st: ref Store, cl: ref Client, name, coll: string): (ref Sync, string)
+{
+	sys = load Sys Sys->PATH;
+	caldev = load Caldev Caldev->PATH;
+	caldav = load Caldav Caldav->PATH;
+	if(sys == nil || caldev == nil || caldav == nil)
+		return (nil, "proto: missing module");
+	# An adt method runs in the instance the caller loaded, so this
+	# instance needs its own webclient too.
+	(dc, derr) := caldav->open(cl.col, cl.cred, cl.ms);
+	dc = dc;
+	if(derr != nil)
+		return (nil, derr);
+	if(st == nil || cl == nil)
+		return (nil, "proto: no store or client");
+	if(!validname(name) || !validname(coll))
+		return (nil, "parse: bad federation or collection name");
+	if(st.st == nil || st.st.root == "")
+		return (nil, "proto: store has no root");
+	# This load has its own Caldev instance; initstore is what loads its
+	# modules and state, so call it before using the caller's Store.
+	(dummy, ierr) := caldev->initstore(st.st.root);
+	dummy = dummy;
+	if(ierr != nil)
+		return (nil, ierr);
+	root := st.st.root + "/federation";
+	ensuredir(root);
+	ensuredir(root + "/conflict");
+	ensuredir(root + "/" + name);
+	s := ref Sync(st, cl, name, coll, "", big 0, nil);
+	loadstate(s);
+	return (s, nil);
+}
+
+run(s: ref Sync): (ref Result, string)
+{
+	st := s.store;
+	err := caldev->reload(st);
+	if(err != nil)
+		return (nil, err);
+	changes: array of ref Caldev->Change;
+	(changes, err) = caldev->changes(st, s.coll, s.cursor);
+	if(err != nil)
+		return (nil, err);
+	head0 := caldev->head(st);
+	r := ref Result(0, 0, 0, 0, 0, s.token);
+
+	# ---- pull: fetch the bodies first, then apply them, so a
+	# transport failure leaves the token where it was.
+	rc: array of ref Caldav->Change;
+	ntok, serr: string;
+	(rc, ntok, serr) = s.client.sync(s.token);
+	if(serr != nil && caldav->errclass(serr) == caldav->Eparse)
+		(rc, ntok, serr) = s.client.sync("");
+	if(serr != nil)
+		return (nil, serr);
+	nf := 0;
+	i: int;
+	for(i = 0; i < len rc; i++)
+		if(rc[i].deleted == 0)
+			nf++;
+	hrefs := array[nf] of string;
+	k := 0;
+	for(i = 0; i < len rc; i++)
+		if(rc[i].deleted == 0){
+			hrefs[k] = rc[i].href;
+			k++;
+		}
+	items: array of ref Item;
+	if(nf > 0){
+		ierr: string;
+		(items, ierr) = s.client.multiget(hrefs);
+		if(ierr != nil)
+			return (nil, ierr);
+	}
+	it: ref Item;
+	le: ref Entry;
+	ch: ref Caldav->Change;
+	d: array of byte;
+	lerr, derr, werr, gerr: string;
+	rmseq: big;
+	wentry: ref Entry;
+	for(i = 0; i < len rc; i++){
+		ch = rc[i];
+		uid := uidof(ch.href);
+		(le, lerr) = caldev->lookup(st, s.coll, uid);
+		if(ch.deleted){
+			if(le != nil){
+				be := baseetag(s, uid);
+				if(be == "" || le.etag != be){
+					(d, derr) = caldev->read(st, s.coll, uid);
+					saveloser(s, uid, d, head0);
+					r.conflicts++;
+				}
+				(rmseq, derr) = caldev->remove(st, s.coll, uid);
+				if(derr != nil)
+					return (nil, derr);
+				r.removed++;
+			}
+			dropbase(s, uid);
+			continue;
+		}
+		it = finditem(items, ch.href);
+		if(it == nil){
+			if(le != nil){
+				be := baseetag(s, uid);
+				if(be == "" || le.etag != be){
+					(d, derr) = caldev->read(st, s.coll, uid);
+					saveloser(s, uid, d, head0);
+					r.conflicts++;
+				}
+				(rmseq, derr) = caldev->remove(st, s.coll, uid);
+				if(derr != nil)
+					return (nil, derr);
+				r.removed++;
+			}
+			dropbase(s, uid);
+			continue;
+		}
+		if(le != nil && le.etag == it.etag){
+			setbase(s, uid, it.etag);
+			continue;
+		}
+		if(le != nil){
+			be := baseetag(s, uid);
+			if(be == "" || le.etag != be){
+				(d, derr) = caldev->read(st, s.coll, uid);
+				saveloser(s, uid, d, head0);
+				r.conflicts++;
+			}
+		}
+		(wentry, werr) = caldev->write(st, s.coll, uid, it.data);
+		if(werr != nil)
+			return (nil, werr);
+		setbase(s, uid, it.etag);
+		r.pulled++;
+	}
+	s.token = ntok;
+	r.token = ntok;
+
+	# ---- push: local log records since the last run.
+	lch: ref Caldev->Change;
+	for(i = 0; i < len changes; i++){
+		lch = changes[i];
+		uid := lch.uid;
+		(le, lerr) = caldev->lookup(st, s.coll, uid);
+		be := baseetag(s, uid);
+		if(lch.deleted){
+			if(le != nil)
+				continue;	# a later local write or pull brought it back
+			if(be == "")
+				continue;	# never reached the server
+			derr = s.client.delete(hrefof(s, uid), be);
+			if(derr == nil){
+				dropbase(s, uid);
+				r.deleted++;
+				continue;
+			}
+			if(caldav->errclass(derr) == caldav->Econflict){
+				(it, gerr) = s.client.get(hrefof(s, uid));
+				if(gerr == nil && it != nil){
+					(wentry, werr) = caldev->write(st, s.coll, uid, it.data);
+					if(werr != nil)
+						return (nil, werr);
+					setbase(s, uid, it.etag);
+				} else if(caldav->errclass(gerr) == caldav->Estorage)
+					dropbase(s, uid);
+				else
+					return (nil, gerr);
+				r.conflicts++;
+				continue;
+			}
+			return (nil, derr);
+		}
+		if(le == nil)
+			continue;
+		if(le.etag != lch.etag)
+			continue;	# superseded by a later local change
+		if(be != "" && be == le.etag)
+			continue;	# already there
+		(d, derr) = caldev->read(st, s.coll, uid);
+		if(derr != nil)
+			return (nil, derr);
+		im := be;
+		if(im == "")
+			im = "*";
+		etag, perr: string;
+		(etag, perr) = s.client.put(hrefof(s, uid), d, im);
+		if(perr == nil){
+			setbase(s, uid, etag);
+			r.pushed++;
+			continue;
+		}
+		if(caldav->errclass(perr) == caldav->Econflict){
+			saveloser(s, uid, d, head0);
+			(it, gerr) = s.client.get(hrefof(s, uid));
+			if(gerr == nil && it != nil){
+				(wentry, werr) = caldev->write(st, s.coll, uid, it.data);
+				if(werr != nil)
+					return (nil, werr);
+				setbase(s, uid, it.etag);
+			} else if(caldav->errclass(gerr) == caldav->Estorage)
+				dropbase(s, uid);
+			else
+				return (nil, gerr);
+			r.conflicts++;
+			continue;
+		}
+		return (nil, perr);
+	}
+
+	s.cursor = caldev->head(st);
+	err = savestate(s);
+	if(err != nil)
+		return (nil, err);
+	logrun(s, r);
+	return (r, nil);
+}

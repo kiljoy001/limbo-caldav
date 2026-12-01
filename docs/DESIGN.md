@@ -837,6 +837,7 @@ module/authhttp.m       appl/lib/authhttp.b
 module/styxauth.m       appl/lib/styxauth.b
 module/caldev9p.m       appl/lib/caldev9p.b
 module/caldav.m         appl/lib/caldav.b
+module/calsync.m        appl/lib/calsync.b
 module/xmlutil.m        appl/lib/xmlutil.b
 module/authsrv.m        (new local check client; service in
                         appl/cmd/auth/authsrv.b)
@@ -1287,6 +1288,49 @@ keyfs serves it all accounts
 is local (`/mnt/authsrv`, 9P, no network) and rate-limits with
 `Login->charge`/`cleared`.
 
+### 8.13 `calsync.m` (sync layer)
+
+One federation link between a local `Caldev` collection and one
+`Caldav` client.  The command uses it; so do the tests.
+
+```limbo
+Calsync: module
+{
+	PATH: con "/dis/lib/calsync.dis";
+
+	Result: adt {
+		pulled, pushed, deleted, removed, conflicts: int;
+		token: string;
+	};
+	Sync: adt {
+		store:	ref Caldev->Store;
+		client:	ref Caldav->Client;
+		name, coll:	string;
+		token:	string;
+		cursor:	big;
+		base:	list of (string, string);	# uid, remote ETag
+	};
+	open:	fn(st: ref Caldev->Store, cl: ref Caldav->Client,
+		   name, coll: string): (ref Sync, string);
+	run:	fn(s: ref Sync): (ref Result, string);
+}
+```
+
+`run` pulls first: `Caldav.sync` gives the remote changes, their
+bodies come from one `calendar-multiget`, and only then are they
+written locally, so a transport failure leaves the token unchanged.
+Then local log records after `cursor` are pushed with `If-Match` (or
+`If-None-Match: *` for a new object), and local deletes with
+`If-Match`.  A conflict (412, or a local object that changed while the
+remote did) keeps the losing local body under
+`federation/conflict/<name>/<uid>.<seq>.ics` and the server's body
+wins locally; a remote delete of a locally changed object also saves
+the body.  `token`, `cursor` and the `uid -> ETag` base are saved in
+`federation/<name>/state`; each run appends one line to
+`federation/<name>/log`.  Counts in `Result`: `pulled` and
+`removed` are remote changes applied locally, `pushed` and `deleted`
+are local changes applied remotely.
+
 ---
 
 ## 9. Infernode facilities: verified, used, missing
@@ -1518,8 +1562,11 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
 - **Scheduling:** `localcron` (from `ctl sync`) or a human; `calsrv`
   and `caldev` do not start it.
 
-`calsync` uses `caldav.m` and `caldev9p.m`; the 9P path is also the
-test transport for two-emu federation.
+`calsync` uses `caldav.m`, `calsync.m` and `caldev9p.m`; the 9P path
+is also the test transport for two-emu federation.  The HTTP path's
+state is the library's `Sync` (§8.13): pull by `sync-collection`, push
+by `PUT`/`DELETE` with `If-Match`, conflict keeps the local body and
+lets the server win.
 
 ---
 
@@ -1690,9 +1737,11 @@ for them; `caldev_test` does this for the mounted Styx server.
 `/tmp/opencode/caldav.conf` is absent, so plain `limbtest /t` still
 passes.  `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
-and store under `/tmp/opencode`, creates the fixture calendar, runs
-`limbtest /t/caldav_test.dis`, and stops Radicale; it removes only its
-own temporary directory and the config file inside the emu root.  The calsrv auth
+and store under `/tmp/opencode`, creates the fixture calendars (one
+for the client tests, one for sync), runs `limbtest` on
+`/t/caldav_test.dis` and `/t/calsync_test.dis`, and stops Radicale; it
+removes only its own temporary directory and the config file inside
+the emu root.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
 test root, create the `test` account with `auth/passwd`, and point
 calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`
