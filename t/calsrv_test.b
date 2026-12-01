@@ -226,6 +226,28 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(string r.body, "u3.ics") >= 0, "sync delta lists u3");
 	t.assert(strstr(string r.body, "404") >= 0, "sync delta marks delete");
 
+	# Invalid and too-old sync tokens return valid-sync-token.
+	req = "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
+	r = s.report("local", "/calendars/local/cal/", array of byte req);
+	tokNow := syntok(r.body);
+	r = s.report("local", "/calendars/local/cal/", array of byte "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token>bad</D:sync-token><D:sync-level>1</D:sync-level></D:sync-collection>");
+	t.asserteq(r.status, 403, "bad sync token status");
+	t.assert(strstr(string r.body, "valid-sync-token") >= 0, "bad sync token body");
+	r = s.report("local", "/calendars/local/cal/", array of byte "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token>other/1</D:sync-token><D:sync-level>1</D:sync-level></D:sync-collection>");
+	t.asserteq(r.status, 403, "wrong collection token status");
+	t.assert(strstr(string r.body, "valid-sync-token") >= 0, "wrong collection token body");
+	stinit: ref Store;
+	cinit: string;
+	(stinit, cinit) = caldev->initstore(root);
+	t.assert(cinit == nil, "initstore for compact: " + cinit);
+	r = s.put("local", "/calendars/local/cal/z1.ics", event("z1", "Compact"), "", "*");
+	t.asserteq(r.status, 201, "token-age object");
+	t.assert(caldev->compact(s.store) == nil, "compact");
+	req = "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token>" + tokNow + "</D:sync-token><D:sync-level>1</D:sync-level></D:sync-collection>";
+	r = s.report("local", "/calendars/local/cal/", array of byte req);
+	t.asserteq(r.status, 403, "old token status");
+	t.assert(strstr(string r.body, "valid-sync-token") >= 0, "old token body");
+
 	# DELETE of a collection removes it.
 	r = s.delete("local", fresh, "");
 	t.asserteq(r.status, 204, "collection delete");

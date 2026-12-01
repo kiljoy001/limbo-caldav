@@ -1231,7 +1231,10 @@ protected property such as getetag or sync-token is 403 with
 `cannot-modify-protected-property`, and the change appears in a later
 PROPFIND.  `sync-collection`: an empty token lists all live
 objects; `<collection>/<seq>` returns changes after `seq`, with 404
-responses for deletions and a new token.  `delete` on a collection
+responses for deletions and a new token.  A malformed token, a token
+for another collection, or a sequence below the snapshot base is 403
+with `<D:valid-sync-token/>`; the store is reloaded before comparing, so
+an external compaction is seen.  `delete` on a collection
 removes every object and its metadata.  The request body is read only
 for the report kind, displayname, sync token, component filter, time
 range, expand and PROPPATCH properties; an HTTP front end is still

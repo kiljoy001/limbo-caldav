@@ -654,21 +654,29 @@ queryop(s: ref Server, coll, req: string): ref Response
 	return xmlresp(207, out);
 }
 
+syncerr(): ref Response
+{
+	return xmlresp(403,
+		"<D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>");
+}
+
 syncop(s: ref Server, coll, req: string): ref Response
 {
+	if(caldev->reload(s.store) != nil)
+		return resp(500, nil, nil, nil);
 	token := xmltext(req, "sync-token");
 	seq := big 0;
 	initial := (token == "");
 	if(!initial){
 		i := strstr(token, "/");
 		if(i < 0)
-			return resp(403, nil, nil, nil);
+			return syncerr();
 		if(token[0:i] != coll)
-			return resp(403, nil, nil, nil);
+			return syncerr();
 		sok: int;
 		(seq, sok) = parseuint(token[i+1:]);
 		if(!sok)
-			return resp(403, nil, nil, nil);
+			return syncerr();
 	}
 	head := string caldev->head(s.store);
 	out := xmlhead() + "<D:sync-token>" + xescp(coll) + "/" + head +
@@ -682,7 +690,7 @@ syncop(s: ref Server, coll, req: string): ref Response
 	}else{
 		(ch, cerr) := caldev->changes(s.store, coll, seq);
 		if(cerr != nil)
-			return resp(403, nil, nil, nil);
+			return syncerr();
 		for(i := 0; i < len ch; i++){
 			if(ch[i].deleted){
 				out += "<D:response><D:href>" +
