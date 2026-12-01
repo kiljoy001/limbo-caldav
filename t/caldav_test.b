@@ -164,7 +164,74 @@ init(nil: ref Draw->Context, nil: list of string)
 	(mi, cerr) = c.get(c.col.url + "missing.ics");
 	t.assert(mi == nil && caldav->errclass(cerr) == caldav->Estorage, "missing object");
 
+	# PUT and DELETE with ETags, and RFC 6578 sync-collection.
+	href := c.col.url;
+	new1 := href + "new1.ics";
+	e1, perr: string;
+	(e1, perr) = c.put(new1, event("new1", "New one"), "*");
+	t.assert(perr == nil, "put create: " + perr);
+	t.assert(e1 != nil && e1 != "", "put returns an etag");
+	(it, cerr) = c.get(new1);
+	t.assert(cerr == nil && it != nil, "get created: " + cerr);
+	if(it != nil)
+		t.assertseq(it.etag, e1, "created etag");
+
+	pe: string;
+	(pe, perr) = c.put(new1, event("new1", "Again"), "*");
+	t.assert(perr != nil && caldav->errclass(perr) == caldav->Econflict, "create-only refused");
+
+	(pe, perr) = c.put(new1, event("new1", "Stale"), "\"not-the-etag\"");
+	t.assert(perr != nil && caldav->errclass(perr) == caldav->Econflict, "stale If-Match refused");
+
+	e2, perr2: string;
+	(e2, perr2) = c.put(new1, event("new1", "Edited"), e1);
+	t.assert(perr2 == nil, "put replace: " + perr2);
+	t.assert(e2 != nil && e2 != e1, "replace changes the etag");
+
+	sch: array of ref Change;
+	stok, stok2: string;
+	(sch, stok, cerr) = c.sync("");
+	t.assert(cerr == nil, "sync initial: " + cerr);
+	t.assert(stok != nil && stok != "", "initial sync token");
+	t.assert(findchange(sch, "/seed1.ics") != nil, "initial sync lists seed");
+	t.assert(findchange(sch, "/new1.ics") != nil, "initial sync lists new1");
+
+	third := href + "new2.ics";
+	(pe, perr) = c.put(third, event("new2", "Third"), "*");
+	t.assert(perr == nil, "put third: " + perr);
+	derr: string;
+	derr = c.delete(new1, e2);
+	t.assert(derr == nil, "delete new1: " + derr);
+
+	delta: array of ref Change;
+	(delta, stok2, cerr) = c.sync(stok);
+	t.assert(cerr == nil, "sync delta: " + cerr);
+	t.assert(stok2 != nil && stok2 != "" && stok2 != stok, "delta advances the token");
+	added := findchange(delta, "/new2.ics");
+	t.assert(added != nil && added.deleted == 0, "delta lists new2");
+	gone := findchange(delta, "/new1.ics");
+	t.assert(gone != nil && gone.deleted == 1, "delta reports the deletion");
+
+	derrr: string;
+	derrr = c.delete(third, "\"stale\"");
+	t.assert(derrr != nil && caldav->errclass(derrr) == caldav->Econflict, "stale delete refused");
+	if(added != nil){
+		derrr = c.delete(third, added.etag);
+		t.assert(derrr == nil, "delete third: " + derrr);
+	}
+	(it, cerr) = c.get(third);
+	t.assert(it == nil && caldav->errclass(cerr) == caldav->Estorage, "deleted object gone");
+
 	finish(t);
+}
+
+event(uid, summary: string): array of byte
+{
+	return array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+		"PRODID:-//limbo-caldav//EN\r\nBEGIN:VEVENT\r\nUID:" + uid + "\r\n" +
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260116T090000Z\r\n" +
+		"DTEND:20260116T100000Z\r\nSUMMARY:" + summary + "\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n");
 }
 
 seeded(ch: ref Change): string

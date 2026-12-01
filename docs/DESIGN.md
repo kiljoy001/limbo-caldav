@@ -1127,7 +1127,12 @@ Caldav: module
 ```
 
 `put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
-for create; anything else is `If-Match`.
+for create; anything else is `If-Match`; empty means no condition.
+`put` returns the ETag the server reports for the stored object.
+`delete` takes the same `If-Match` value.  `sync` sends the token
+verbatim (empty for the initial sync), returns the server's new token,
+and marks objects missing from the collection as `deleted`; a 403 on a
+token is `Eparse`, so the caller falls back to a full `query`.
 
 Errors are strings whose prefix names the class: `offline:` (no
 connection or timeout), `auth:` (401/403), `conflict:` (409/412),
@@ -1668,7 +1673,15 @@ build/root/emu -r "$PWD/build/root" /dis/sh.dis -c \
 in `build/root/module`), loads the `.dis`, and exits non-zero on
 failure (`.ref/appl/cmd/limbtest.b:200-260`).  A harmless
 `fs: fsqid: top-bit dev` line is printed by emu.  No host root is
-bound; no path outside this repository is read.  The calsrv auth
+bound; no path outside this repository is read.
+
+`t/caldav_test.b` needs a server and skips with a line when
+`/tmp/opencode/caldav.conf` is absent, so plain `limbtest /t` still
+passes.  `tools/caldav_test.sh` starts the local Radicale in
+`/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
+and store under `/tmp/opencode`, creates the fixture calendar, runs
+`limbtest /t/caldav_test.dis`, and stops Radicale; it removes only its
+own temporary directory and the config file inside the emu root.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
 test root, create the `test` account with `auth/passwd`, and point
 calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`

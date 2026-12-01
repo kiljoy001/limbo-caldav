@@ -685,7 +685,39 @@ Client.multiget(c: self ref Client, hrefs: array of string): (array of ref Item,
 
 Client.sync(c: self ref Client, token: string): (array of ref Change, string, string)
 {
-	return (nil, "", "proto: not implemented");
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<D:sync-collection xmlns:D=\"DAV:\">" +
+		"<D:sync-token>" + xesc(token) + "</D:sync-token>" +
+		"<D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop>" +
+		"</D:sync-collection>";
+	(tree, err) := report(c, c.col.url, body);
+	if(tree == nil){
+		if(strstr(err, "REPORT 403") >= 0)
+			return (nil, "", "parse: invalid sync token");
+		return (nil, "", err);
+	}
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, "", merr);
+	ms := xchild(tree, "multistatus");
+	if(ms == nil)
+		ms = tree;
+	ntok := xtext(xchild(ms, "sync-token"));
+	if(ntok == "")
+		return (nil, "", "proto: sync response has no token");
+	changes: array of ref Change;
+	for(l := msgs; l != nil; l = tl l){
+		m := hd l;
+		if(m.href == "")
+			continue;
+		if(strstr(m.status, "404") >= 0){
+			changes = addchange(changes, ref Change(resolve(c.col.url, m.href), "", 1));
+			continue;
+		}
+		if(m.etag != "")
+			changes = addchange(changes, ref Change(resolve(c.col.url, m.href), m.etag, 0));
+	}
+	return (changes, ntok, nil);
 }
 
 Client.get(c: self ref Client, href: string): (ref Item, string)
@@ -708,12 +740,49 @@ Client.get(c: self ref Client, href: string): (ref Item, string)
 Client.put(c: self ref Client, href: string, data: array of byte,
 	ifmatch: string): (string, string)
 {
-	return ("", "proto: not implemented");
+	hdrs := Header("Content-Type", "text/calendar; charset=utf-8") :: nil;
+	if(ifmatch == "*")
+		hdrs = Header("If-None-Match", "*") :: hdrs;
+	else if(ifmatch != "")
+		hdrs = Header("If-Match", ifmatch) :: hdrs;
+	(resp, err) := call(c, "PUT", resolve(c.col.url, href), hdrs, data);
+	if(resp == nil)
+		return ("", err);
+	case resp.statuscode {
+	200 or 201 or 204 =>
+		etag := resp.hdrval("ETag");
+		if(etag == nil)
+			etag = "";
+		return (etag, nil);
+	401 or 403 =>
+		return ("", autherr(resp));
+	409 or 412 =>
+		return ("", "conflict: " + string resp.statuscode + " " + resp.status);
+	404 or 413 or 415 =>
+		return ("", "storage: " + string resp.statuscode + " " + resp.status);
+	}
+	return ("", "proto: PUT " + string resp.statuscode + " " + resp.status);
 }
 
 Client.delete(c: self ref Client, href, ifmatch: string): string
 {
-	return "proto: not implemented";
+	hdrs: list of Header;
+	if(ifmatch != "")
+		hdrs = Header("If-Match", ifmatch) :: hdrs;
+	(resp, err) := call(c, "DELETE", resolve(c.col.url, href), hdrs, nil);
+	if(resp == nil)
+		return err;
+	case resp.statuscode {
+	200 or 204 =>
+		return nil;
+	401 or 403 =>
+		return autherr(resp);
+	409 or 412 =>
+		return "conflict: " + string resp.statuscode + " " + resp.status;
+	404 =>
+		return "storage: not found";
+	}
+	return "proto: DELETE " + string resp.statuscode + " " + resp.status;
 }
 
 errclass(err: string): int
