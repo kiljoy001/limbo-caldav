@@ -253,6 +253,25 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(serr == nil, "odd quiet run: " + serr);
 	t.assert(r != nil && r.pushed == 0 && r.pulled == 0, "odd state round-trips");
 
+	# A stale token falls back to a full sync; an object that was in the
+	# base and is gone remotely is removed locally.
+	goneuid := "gone1";
+	(ge, gwerr) := caldev->write(st, "sync", goneuid, event(goneuid, "Gone"));
+	t.assert(gwerr == nil, "gone write: " + gwerr);
+	(r, serr) = calsync->run(s);
+	t.assert(serr == nil, "gone push run: " + serr);
+	(git, ggerr) := client.get(sync_url + "gone1.ics");
+	t.assert(ggerr == nil && git != nil, "gone on server: " + ggerr);
+	if(git != nil)
+		t.assert(client.delete(sync_url + "gone1.ics", git.etag) == nil, "gone remote delete");
+	s.token = "not-a-sync-token";
+	(r, serr) = calsync->run(s);
+	t.assert(serr == nil, "stale token full sync: " + serr);
+	(gele, gelerr) := caldev->lookup(st, "sync", goneuid);
+	t.assert(gele == nil && gelerr != nil, "stale local object removed");
+	t.assert(r != nil && r.removed >= 1, "stale removal counted");
+	t.assert(s.token != "not-a-sync-token", "token replaced");
+
 	# State is kept: a new link starts from the saved token.
 	tok := "";
 	if(r != nil)

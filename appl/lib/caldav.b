@@ -495,8 +495,11 @@ report(c: ref Client, url, body: string): (ref XNode, string)
 		array of byte body);
 	if(resp == nil)
 		return (nil, err);
-	if(resp.statuscode == 401)
+	if(resp.statuscode == 401 || resp.statuscode == 403){
+		if(strstr(string resp.body, "valid-sync-token") >= 0)
+			return (nil, "parse: invalid sync token");
 		return (nil, autherr(resp));
+	}
 	if(resp.statuscode != 207)
 		return (nil, "proto: REPORT " + string resp.statuscode + " " + resp.status);
 	(tree, perr) := parsebody(resp, "REPORT");

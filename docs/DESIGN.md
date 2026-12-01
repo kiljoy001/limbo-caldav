@@ -1229,8 +1229,10 @@ token is `Eparse`, so the caller falls back to a full `query`.
 Errors are strings whose prefix names the class: `offline:` (no
 connection or timeout), `auth:` (401/403), `conflict:` (409/412),
 `parse:` (bad URL, XML or sync token), `storage:` (404/405/413/415/5xx)
-and, for anything else, protocol.  `errclass` reads the prefix; the
-empty string is `Eok`.  The client reads multistatus with a small
+and, for anything else, protocol.  A 403 whose body carries
+`<valid-sync-token/>` is `parse:` (the caller does a full query); any
+other 401/403 is `auth:`.  `errclass` reads the prefix; the empty
+string is `Eok`.  The client reads multistatus with a small
 namespace-insensitive scanner for now; `xmlutil` replaces it when the
 server needs the strict parser.
 
@@ -1406,7 +1408,10 @@ Remote hrefs are URL paths, so the UID is percent-encoded there
 (`a b%é`); the same encoding builds the href for a push, get or
 delete.  A UID containing `/` cannot be one CalDAV path segment:
 Radicale answers 403 to `%2F`, so such an object stays local and is
-reported rather than silently half-synced.
+reported rather than silently half-synced.  An invalid saved token is
+`Eparse` and `run` does a full `sync("")`; Radicale's initial sync
+reports tombstones as well as live objects, so a remote deletion made
+while the token was stale still removes the local object.
 Then local log records after `cursor` are pushed with `If-Match` (or
 `If-None-Match: *` for a new object), and local deletes with
 `If-Match`.  A conflict (412, or a local object that changed while the

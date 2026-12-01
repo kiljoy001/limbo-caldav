@@ -45,7 +45,7 @@ fi
 mkdir -p "$tmp/data"
 hash=$("$repo/.venv/bin/python" -c \
 	'import bcrypt; print(bcrypt.hashpw(b"secret", bcrypt.gensalt()).decode())')
-printf '%s:%s\n' "$user" "$hash" > "$tmp/users"
+printf '%s:%s\n%s:%s\n' "$user" "$hash" bob "$hash" > "$tmp/users"
 
 cat > "$tmp/config" <<EOF
 [server]
@@ -160,6 +160,8 @@ url=http://127.0.0.1:$port/$user/cal/
 sync_url=http://127.0.0.1:$port/$user/sync/
 user=$user
 pass=$pass
+user2=bob
+pass2=$pass
 EOF
 cat > "$root/tmp/opencode/sync.links" <<EOF
 rad sync http://127.0.0.1:$port/$user/sync/ $user $pass

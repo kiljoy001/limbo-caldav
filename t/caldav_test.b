@@ -37,16 +37,16 @@ hassuffix(s, suf: string): int
 }
 
 # key=value lines from the harness.
-readconf(path: string): (string, string, string, int)
+readconf(path: string): (string, string, string, string, string, int)
 {
 	fd := sys->open(path, Sys->OREAD);
 	if(fd == nil)
-		return ("", "", "", 0);
+		return ("", "", "", "", "", 0);
 	buf := array[4096] of byte;
 	n := sys->read(fd, buf, len buf);
 	if(n <= 0)
-		return ("", "", "", 0);
-	url, user, pass: string;
+		return ("", "", "", "", "", 0);
+	url, user, pass, user2, pass2: string;
 	(nf, f) := sys->tokenize(string buf[0:n], "\n");
 	for(; f != nil; f = tl f){
 		line := hd f;
@@ -59,11 +59,13 @@ readconf(path: string): (string, string, string, int)
 		"url" => url = val;
 		"user" => user = val;
 		"pass" => pass = val;
+		"user2" => user2 = val;
+		"pass2" => pass2 = val;
 		}
 	}
 	if(url == "" || user == "")
-		return ("", "", "", 0);
-	return (url, user, pass, 1);
+		return ("", "", "", "", "", 0);
+	return (url, user, pass, user2, pass2, 1);
 }
 
 findcal(infos: array of ref Info, url: string): ref Info
@@ -83,7 +85,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:load";
 	testing->init();
 
-	(url, user, pass, ok) := readconf(confpath);
+	(url, user, pass, user2, pass2, ok) := readconf(confpath);
 	if(!ok){
 		sys->print("caldav: no %s; skipped (run tools/caldav_test.sh)\n", confpath);
 		return;
@@ -99,6 +101,22 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(bc != nil)
 		(bhome, berr) = bc.discover();
 	t.asserteq(caldav->errclass(berr), caldav->Eauth, "wrong password is auth");
+
+	# A 403 from valid credentials on another principal's collection is
+	# auth, not an invalid sync token.
+	if(user2 != ""){
+		bc2: ref Client;
+		berr2: string;
+		(bc2, berr2) = caldav->open(ref Collection("cal", url, ""),
+			ref Cred(user2, pass2), 20000);
+		if(bc2 != nil){
+			btok: string;
+			bch: array of ref Change;
+			(bch, btok, berr2) = bc2.sync("");
+			bch = bch;
+		}
+		t.asserteq(caldav->errclass(berr2), caldav->Eauth, "forbidden sync is auth");
+	}
 
 	c: ref Client;
 	cerr: string;
@@ -202,6 +220,13 @@ init(nil: ref Draw->Context, nil: list of string)
 	derr: string;
 	derr = c.delete(new1, e2);
 	t.assert(derr == nil, "delete new1: " + derr);
+
+	badch: array of ref Change;
+	badok, baderr: string;
+	(badch, badok, baderr) = c.sync("not-a-sync-token");
+	badch = badch;
+	badok = badok;
+	t.asserteq(caldav->errclass(baderr), caldav->Eparse, "bogus sync token is parse");
 
 	delta: array of ref Change;
 	(delta, stok2, cerr) = c.sync(stok);
