@@ -1600,8 +1600,13 @@ An embedded `VTIMEZONE` overrides tzdata for its `TZID`.  Each
 `RRULE` and `RDATE`; transitions are generated through the year after
 the query window and sorted.  A component with no usable transition is
 ignored, so an unknown TZID still falls back to tzdata and then errors.
-There is no POSIX tail for a custom zone; the last transition's offset
-persists.  `expand` is not re-entrant: embedded zones live in a
+Several `VTIMEZONE` components with the same `TZID` are merged, and
+transitions at the same instant are deduplicated (DTSTART and an
+RRULE's first occurrence are one transition).  A POSIX tail is derived
+from the last STANDARD and DAYLIGHT transitions as an `M` rule, so a
+zone whose DST rules are stable still works after the generated
+horizon; an irregular final year is approximated by that last
+observed pattern.  `expand` is not re-entrant: embedded zones live in a
 module-global list rebuilt at each call, which is safe because the
 single-threaded disvm runs one expansion at a time; a concurrent server
 would pass the zone set as a parameter instead.

@@ -951,6 +951,7 @@ loadvtimezones(cal: ref Cal, t1: big)
 	customzones = nil;
 	if(cal == nil || cal.root == nil)
 		return;
+	parts: list of ref ZPart;
 	for(l := cal.root.kids; l != nil; l = tl l){
 		c := hd l;
 		if(c.name != "VTIMEZONE")
@@ -1027,13 +1028,151 @@ loadvtimezones(cal: ref Cal, t1: big)
 		}
 		if(len trans == 0)
 			continue;
-		for(i := 0; i < len trans; i++)
-			for(j := i+1; j < len trans; j++)
-				if(trans[j].at < trans[i].at){
-					tt := trans[i]; trans[i] = trans[j]; trans[j] = tt;
-				}
-		customzones = (tzid, ref Tz->Zone(tzid, trans, nil)) :: customzones;
+		found := 0;
+		for(pl := parts; pl != nil; pl = tl pl)
+			if((hd pl).name == tzid){
+				(hd pl).trans = concattrans((hd pl).trans, trans);
+				found = 1;
+			}
+		if(!found)
+			parts = ref ZPart(tzid, trans) :: parts;
 	}
+	for(pl := parts; pl != nil; pl = tl pl){
+		a := (hd pl).trans;
+		for(i := 0; i < len a; i++)
+			for(j := i+1; j < len a; j++)
+				if(a[j].at < a[i].at){
+					tt := a[i]; a[i] = a[j]; a[j] = tt;
+				}
+		# DTSTART plus an RRULE's first occurrence is the same
+		# transition; keep one so the previous offset is right.
+		u: array of ref Tz->Transition;
+		for(i = 0; i < len a; i++)
+			if(len u == 0 || a[i].at != u[len u-1].at)
+				u = addtrans(u, a[i]);
+		customzones = ((hd pl).name,
+			ref Tz->Zone((hd pl).name, u, maketail(u))) :: customzones;
+	}
+}
+
+ZPart: adt {
+	name:	string;
+	trans:	array of ref Tz->Transition;
+};
+
+concattrans(a, b: array of ref Tz->Transition): array of ref Tz->Transition
+{
+	for(i := 0; i < len b; i++)
+		a = addtrans(a, b[i]);
+	return a;
+}
+
+posixname(s, def: string): string
+{
+	if(len s >= 3){
+		ok := 1;
+		for(i := 0; i < len s; i++)
+			if(!((s[i] >= 'A' && s[i] <= 'Z') ||
+			     (s[i] >= 'a' && s[i] <= 'z')))
+				ok = 0;
+		if(ok)
+			return s;
+	}
+	return def;
+}
+
+posixoff(off: int): string
+{
+	v := -off;
+	sign := "";
+	if(v < 0){
+		sign = "-";
+		v = -v;
+	}
+	h := v / 3600;
+	m := (v / 60) % 60;
+	ss := v % 60;
+	out := sign + string h;
+	if(m != 0 || ss != 0){
+		if(m < 10)
+			out += ":0" + string m;
+		else
+			out += ":" + string m;
+	}
+	if(ss != 0){
+		if(ss < 10)
+			out += ":0" + string ss;
+		else
+			out += ":" + string ss;
+	}
+	return out;
+}
+
+# One POSIX M rule from a transition: its local time in the offset
+# before it gives month, week, weekday and wall time.
+mrule(at: big, before: int): string
+{
+	lt := at + big before;
+	day := int (lt / big 86400);
+	rem := int (lt - big day * big 86400);
+	if(rem < 0){
+		rem += 86400;
+		day--;
+	}
+	(y, mo, d) := civil(day);
+	md := monthdays(y, mo);
+	week := (d-1)/7 + 1;
+	if(d + 7 > md)
+		week = 5;
+	wd := (weekday(day) + 1) % 7;	# POSIX: 0 is Sunday
+	hh := rem / 3600;
+	mi := (rem / 60) % 60;
+	t := string hh;
+	if(mi != 0){
+		if(mi < 10)
+			t += ":0" + string mi;
+		else
+			t += ":" + string mi;
+	}
+	return "M" + string mo + "." + string week + "." + string wd + "/" + t;
+}
+
+# A POSIX tail from the last STANDARD and DAYLIGHT transitions.  The
+# rule repeats the last observed week/day pattern, which covers zones
+# whose DST rules are stable (the common case); an irregular last year
+# would need a full rule model instead.
+maketail(trans: array of ref Tz->Transition): string
+{
+	if(len trans == 0)
+		return nil;
+	sidx := -1;
+	didx := -1;
+	for(i := 0; i < len trans; i++)
+		if(trans[i].isdst)
+			didx = i;
+		else
+			sidx = i;
+	if(sidx < 0 || didx < 0){
+		last := trans[len trans-1];
+		return posixname(last.abbr, "STD") + posixoff(last.off);
+	}
+	sbefore := trans[sidx].off;
+	if(sidx > 0)
+		sbefore = trans[sidx-1].off;
+	else if(didx >= 0)
+		sbefore = trans[didx].off;
+	dbefore := trans[didx].off;
+	if(didx > 0)
+		dbefore = trans[didx-1].off;
+	else if(sidx >= 0)
+		dbefore = trans[sidx].off;
+	srule := mrule(trans[sidx].at, sbefore);
+	drule := mrule(trans[didx].at, dbefore);
+	if(srule == nil || drule == nil)
+		return nil;
+	return posixname(trans[sidx].abbr, "STD") + posixoff(trans[sidx].off) +
+		posixname(trans[didx].abbr, "DST") + posixoff(trans[didx].off) +
+		"," + drule + "," + srule;
 }
 
 RangeX: adt {

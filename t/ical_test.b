@@ -930,6 +930,68 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
+	# A POSIX tail extends a VTIMEZONE whose RRULEs stop after one year.
+	tailz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\n"+
+		"TZID:Tail/Zone\r\nBEGIN:STANDARD\r\n"+
+		"DTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n"+
+		"TZOFFSETTO:-0500\r\nTZNAME:EST\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU;COUNT=1\r\n"+
+		"END:STANDARD\r\nBEGIN:DAYLIGHT\r\n"+
+		"DTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\n"+
+		"TZOFFSETTO:-0400\r\nTZNAME:EDT\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;COUNT=1\r\n"+
+		"END:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\n"+
+		"UID:tailz\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=Tail/Zone:20260307T090000\r\n"+
+		"DTEND;TZID=Tail/Zone:20260307T100000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Tail\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte tailz);
+	t.assert(err == nil, "parse vtimezone tail: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand vtimezone tail: "+err);
+		t.asserteq(len inst, 3, "vtimezone tail count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1772892000, "tail before DST");
+			t.asserteq(int inst[1].start, 1772974800, "tail after DST");
+			t.asserteq(int inst[2].start, 1773061200, "tail next");
+		}
+	}
+
+	# Two VTIMEZONE components with one TZID are merged.
+	splitz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"+
+		"BEGIN:VTIMEZONE\r\nTZID:Split/Zone\r\nBEGIN:STANDARD\r\n"+
+		"DTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n"+
+		"TZOFFSETTO:-0500\r\nTZNAME:EST\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\n"+
+		"END:STANDARD\r\nEND:VTIMEZONE\r\n"+
+		"BEGIN:VTIMEZONE\r\nTZID:Split/Zone\r\nBEGIN:DAYLIGHT\r\n"+
+		"DTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\n"+
+		"TZOFFSETTO:-0400\r\nTZNAME:EDT\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\n"+
+		"END:DAYLIGHT\r\nEND:VTIMEZONE\r\n"+
+		"BEGIN:VEVENT\r\nUID:sz1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=Split/Zone:20260115T090000\r\n"+
+		"DTEND;TZID=Split/Zone:20260115T100000\r\n"+
+		"SUMMARY:Winter\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\n"+
+		"UID:sz2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=Split/Zone:20260715T090000\r\n"+
+		"DTEND;TZID=Split/Zone:20260715T100000\r\n"+
+		"SUMMARY:Summer\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte splitz);
+	t.assert(err == nil, "parse vtimezone split: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand vtimezone split: "+err);
+		t.asserteq(len inst, 2, "vtimezone split count");
+		for(k := 0; k < len inst; k++)
+			if(inst[k].summary == "Winter")
+				t.asserteq(int inst[k].start, 1768485600, "split winter");
+			else if(inst[k].summary == "Summer")
+				t.asserteq(int inst[k].start, 1784120400, "split summer");
+	}
+
 	finish(t);
 }
 
