@@ -126,6 +126,17 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(httpd->keepalive("HTTP/1.0", "keep-alive", 0, 100), 1, "1.0 keepalive");
 	t.asserteq(httpd->keepalive("HTTP/1.1", "", 100, 100), 0, "max requests");
 
+	t.assertseq(httpd->date(0), "Thu, 01 Jan 1970 00:00:00 GMT", "date epoch");
+	resp = ref Response(200, "", nil, array of byte "x");
+	out = string httpd->renderat(resp, 1, 0);
+	t.assert(strstr(out, "Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n") > 0, "date header");
+	t.assert(strstr(out, "Connection: keep-alive\r\n") > 0, "keep-alive header");
+	out = string httpd->renderat(resp, 0, 0);
+	t.assert(strstr(out, "Connection: close\r\n") > 0, "close header");
+	resp = ref Response(200, "", ref Header("Connection", "upgrade") :: nil, array of byte "x");
+	out = string httpd->renderat(resp, 1, 0);
+	t.assert(strstr(out, "Connection: upgrade\r\n") > 0, "explicit connection kept");
+
 	finish(t);
 }
 

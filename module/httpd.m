@@ -26,6 +26,8 @@ Httpd: module
 
 	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
 	render:	fn(r: ref Response): array of byte;
+	renderat:	fn(r: ref Response, keepalive: int, sec: int): array of byte;
+	date:	fn(sec: int): string;
 	bodycap:	fn(method: string): int;
 	checklength:	fn(method: string, n: int): int;
 	keepalive:	fn(version, connection: string, used, max: int): int;

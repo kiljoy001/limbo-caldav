@@ -6,6 +6,9 @@ implement Httpd;
 include "sys.m";
 	sys: Sys;
 
+include "daytime.m";
+	daytime: Daytime;
+
 include "httpd.m";
 
 strstr(s, sub: string): int
@@ -295,6 +298,42 @@ badheader(s: string): int
 
 render(r: ref Response): array of byte
 {
+	sec := 0;
+	if(daytime == nil)
+		daytime = load Daytime Daytime->PATH;
+	if(daytime != nil)
+		sec = daytime->now();
+	return renderat(r, 0, sec);
+}
+
+pad2(n: int): string
+{
+	if(n < 10)
+		return "0" + string n;
+	return string n;
+}
+
+date(sec: int): string
+{
+	if(daytime == nil)
+		daytime = load Daytime Daytime->PATH;
+	if(daytime == nil)
+		return "";
+	tm := daytime->gmt(sec);
+	if(tm == nil)
+		return "";
+	wdays := array[] of {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+	mons := array[] of {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+		"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	if(tm.wday < 0 || tm.wday > 6 || tm.mon < 0 || tm.mon > 11)
+		return "";
+	return wdays[tm.wday] + ", " + pad2(tm.mday) + " " + mons[tm.mon] +
+		" " + string (tm.year + 1900) + " " + pad2(tm.hour) + ":" +
+		pad2(tm.min) + ":" + pad2(tm.sec) + " GMT";
+}
+
+renderat(r: ref Response, keepalive: int, sec: int): array of byte
+{
 	if(r == nil)
 		return nil;
 	body := r.body;
@@ -306,6 +345,8 @@ render(r: ref Response): array of byte
 	out := "HTTP/1.1 " + string r.status + " " + rs + "\r\n";
 	havecl := 0;
 	haveserver := 0;
+	havedate := 0;
+	haveconn := 0;
 	for(l := r.headers; l != nil; l = tl l){
 		h := hd l;
 		if(badheader(h.name) || badheader(h.value))
@@ -315,10 +356,25 @@ render(r: ref Response): array of byte
 			havecl = 1;
 		if(ln == "server")
 			haveserver = 1;
+		if(ln == "date")
+			havedate = 1;
+		if(ln == "connection")
+			haveconn = 1;
 		out += h.name + ": " + h.value + "\r\n";
 	}
 	if(!haveserver)
 		out += "Server: limbo-caldav\r\n";
+	if(!havedate){
+		d := date(sec);
+		if(d != "")
+			out += "Date: " + d + "\r\n";
+	}
+	if(!haveconn){
+		conn := "close";
+		if(keepalive)
+			conn = "keep-alive";
+		out += "Connection: " + conn + "\r\n";
+	}
 	if(!havecl)
 		out += "Content-Length: " + string len body + "\r\n";
 	out += "\r\n";
