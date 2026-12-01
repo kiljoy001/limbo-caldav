@@ -789,7 +789,7 @@ returns.  `maxhello` stays at the module's 16384 default; the HTTP
 limits of §5.2 apply only after the handshake.
 
 `ctl tls reload` re-reads the pair and advances `tlsgen` in
-`store/config`.  `Calsrv.listen` watches that counter once a second: a
+`store/config`.  `Calsrv.servetls` watches that counter once a second: a
 changed generation loads and checks a new pair into its `Conf`, and
 only a valid pair replaces the live one.  Connections accepted after
 that use the new pair; a connection already open keeps the keys and
@@ -800,9 +800,9 @@ writes through an internal `Io` (two fds or a `Tls->Conn`), so the
 parser, limits and renderer are shared.  `accepttls`/`servetls`
 announce, accept and hand each accepted fd to `Tls->server` before any
 HTTP byte; a connection then runs `serveio` over the `Conn` and sends
-close_notify.  These are implemented and tested on loopback; no
-production entry point calls `servetls` yet.  The configuration and the
-loading are implemented now: `Httpd.alpnparse`, `alpnselect` and
+close_notify.  These are implemented and tested on loopback;
+`appl/cmd/calsrv.b` calls `Calsrv.servetls` in production.  The
+configuration and the loading are implemented now: `Httpd.alpnparse`, `alpnselect` and
 `tlsconf` check the ALPN policy and the file names without touching a
 file; `Httpd.tlsload` reads the two files, takes the `CERTIFICATE`
 blocks in order and the `PRIVATE KEY`/`EC PRIVATE KEY` block, runs
@@ -814,10 +814,12 @@ and a key that is not the chain's are errors.  Tests are in
 tree.
 
 **Lifecycle and tests.**  `appl/cmd/calsrv.b` is the entry point: it
-announces (`-a`), then calls `Calsrv.listen` with the store root
-(`-r`), base URL (`-u`), authsrv address (`-m`), the certificate and key
-files (`-c`, `-k`), ALPN (`-A`) and the handshake deadline (`-t`), and
-sleeps.  The existing method tests stay socket-free.
+calls `Calsrv.servetls` with the address (`-a`), store root (`-r`),
+base URL (`-u`), authsrv address (`-m`), the certificate and key files
+(`-c`, `-k`), ALPN (`-A`) and the handshake deadline (`-t`), then
+sleeps.  `servetls` announces and returns the local address for tests;
+`stoptls` hangs up the listeners it started.  The existing method tests
+stay socket-free.
 `t/calsrvlisten_test.b` opens loopback only inside the test: the client
 verifies the server against the test CA installed in `/lib/certs`, a
 removed CA fails, plain HTTP on the TLS port gets no HTTP response, and
@@ -1437,9 +1439,13 @@ Calsrv: module
 	frontauth:	fn(srv: ref Server, acl: ref Acl,
 			   authsrvaddr: string): ref Front;
 
-	# Start a TLS listener on an announced connection.
-	listen:	fn(ac: Sys->Connection, root, base, authsrvaddr,
-		   certfile, keyfile, alpn: string, handshake: int): string;
+	# Start a TLS listener: store, ACL, authsrv and PEM loading, then
+	# Httpd.servetls.  Returns the error and the announced address.
+	servetls:	fn(addr, root, base, authsrvaddr,
+			   certfile, keyfile, alpn: string, handshake: int):
+				(string, string);
+	# hang up the listeners started by servetls
+	stoptls:	fn();
 }
 ```
 
@@ -1450,10 +1456,11 @@ percent-decoded.  `get` returns 200 with `text/calendar` and `ETag`;
 for `If-Match: *` on a missing one, 409 for a UID/filename mismatch, 413
 for an oversize body, 400 for another store rejection.  `delete` is 204,
 412 on a stale `If-Match`, 404 when absent.  `hdr` compares names
-case-insensitively.  No socket is opened by the method layer; `listen`
-is the entry point: it opens the store, loads the ACL and the TLS pair,
-builds the authsrv-backed Front, and hands an announced connection to
-`Httpd.accepttls`.
+case-insensitively.  No socket is opened by the method layer;
+`servetls` is the entry point: it opens the store, loads the ACL and the
+TLS pair, builds the authsrv-backed Front, announces, and hands the
+connection to `Httpd.accepttlsconf`; `stoptls` hangs up the listeners it
+started.
 
 `options` returns 200 with `Allow`, `DAV: 1, calendar-access` and
 `MS-Author-Via`.  `propfind` (Depth 0 or 1) returns 207 with the
@@ -2292,7 +2299,7 @@ first ann request is 200, the next with no `Authorization` is still
 
 `t/calsrvlisten_test.b` is the entry point over loopback: a file2chan
 authsrv, a store with one calendar and an ann ACL, and
-`Calsrv.listen` on an announced port.  A client that verifies against
+`Calsrv.servetls` with a port-0 announce.  A client that verifies against
 the test CA in `/lib/certs` gets a 200 and the event; removing the CA
 makes the next handshake fail with a certificate error, and putting it
 back makes it work; plain HTTP on the port gets no HTTP response and is

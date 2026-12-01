@@ -286,17 +286,13 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(ca == nil)
 		raise "fail:no test CA";
 
-	(aok, ac) := sys->announce("tcp!127.0.0.1!0");
-	t.assert(aok >= 0, "announce: " + sys->sprint("%r"));
-	if(aok < 0)
-		raise "fail:announce";
-	laddr := netaddr(ac.dir);
-	t.assert(laddr != nil, "local address");
-	e = calsrv->listen(ac, root, "https://127.0.0.1", adir,
-		tlsdir + "/cert.pem", tlsdir + "/key.pem", "http/1.1", 2);
-	t.assert(e == nil, "listen: " + e);
-	if(e != nil)
-		raise "fail:listen";
+	laddr: string;
+	(e, laddr) = calsrv->servetls("tcp!127.0.0.1!0", root,
+		"https://127.0.0.1", adir, tlsdir + "/cert.pem",
+		tlsdir + "/key.pem", "http/1.1", 2);
+	t.assert(e == nil && laddr != nil, "servetls: " + e);
+	if(e != nil || laddr == nil)
+		raise "fail:servetls";
 
 	# good chain verifies and authenticates
 	(gc, ge) := tlsdial(laddr, "limbo-test-leaf");
@@ -370,39 +366,34 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 
 	# a silent client is ended by the handshake watchdog
-	(wok, wac) := sys->announce("tcp!127.0.0.1!0");
-	t.assert(wok >= 0, "watchdog announce");
-	if(wok >= 0){
-		e = calsrv->listen(wac, root, "https://127.0.0.1", adir,
-			tlsdir + "/cert.pem", tlsdir + "/key.pem",
-			"http/1.1", 1);
-		t.assert(e == nil, "watchdog listen: " + e);
-		if(e == nil){
-			(dok, wdc) := sys->dial("tcp!" + netaddr(wac.dir), nil);
-			t.assert(dok >= 0, "watchdog dial");
-			if(dok >= 0){
-				wfd := sys->open(wdc.dir + "/data", Sys->ORDWR);
-				t.assert(wfd != nil, "watchdog fd");
-				if(wfd != nil){
-					wdone := chan[1] of int;
-					spawn readfd(wfd, wdone);
-					wt := chan[1] of int;
-					spawn sleept(wt, 5);
-					alt {
-					rn := <-wdone =>
-						t.assert(rn <= 0,
-							"watchdog closed");
-					<-wt =>
-						t.assert(0,
-							"watchdog did not close");
-					}
+	(wse, waddr) := calsrv->servetls("tcp!127.0.0.1!0", root,
+		"https://127.0.0.1", adir, tlsdir + "/cert.pem",
+		tlsdir + "/key.pem", "http/1.1", 1);
+	t.assert(wse == nil && waddr != nil, "watchdog servetls: " + wse);
+	if(wse == nil && waddr != nil){
+		(dok, wdc) := sys->dial("tcp!" + waddr, nil);
+		t.assert(dok >= 0, "watchdog dial");
+		if(dok >= 0){
+			wfd := sys->open(wdc.dir + "/data", Sys->ORDWR);
+			t.assert(wfd != nil, "watchdog fd");
+			if(wfd != nil){
+				wdone := chan[1] of int;
+				spawn readfd(wfd, wdone);
+				wt := chan[1] of int;
+				spawn sleept(wt, 5);
+				alt {
+				rn := <-wdone =>
+					t.assert(rn <= 0,
+						"watchdog closed");
+				<-wt =>
+					t.assert(0,
+						"watchdog did not close");
 				}
 			}
 		}
-		sys->fprint(wac.cfd, "hangup");
 	}
 
-	sys->fprint(ac.cfd, "hangup");
+	calsrv->stoptls();
 	testing->reap();
 	finish(t);
 }

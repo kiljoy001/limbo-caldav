@@ -982,34 +982,65 @@ listenfront(r: ref Httpd->Request): ref Httpd->Response
 	return lfront.serve(r);
 }
 
-listen(ac: Sys->Connection, root, base, authsrvaddr,
-       certfile, keyfile, alpn: string, handshake: int): string
+lastacs: list of Sys->Connection;
+
+netaddr(dir: string): string
+{
+	fd := sys->open(dir + "/local", Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	buf := array[128] of byte;
+	n := sys->read(fd, buf, len buf);
+	if(n <= 0)
+		return nil;
+	s := string buf[0:n];
+	i := 0;
+	while(i < len s && s[i] != '\n' && s[i] != '\r' && s[i] != ' ')
+		i++;
+	return s[0:i];
+}
+
+servetls(addr, root, base, authsrvaddr,
+	 certfile, keyfile, alpn: string, handshake: int): (string, string)
 {
 	if(httpd == nil){
 		httpd = load Httpd Httpd->PATH;
 		if(httpd == nil)
-			return "calsrv: can't load Httpd";
+			return ("calsrv: can't load Httpd", nil);
 	}
 	(srv, se) := open(root, base);
 	if(srv == nil)
-		return se;
+		return (se, nil);
 	(a, ae) := loadacl(root);
 	if(ae != nil)
-		return ae;
+		return (ae, nil);
 	f := frontauth(srv, a, authsrvaddr);
 	if(f == nil || f.verify == nil)
-		return "calsrv: no authsrv verifier";
+		return ("calsrv: no authsrv verifier", nil);
 	(conf, ce) := httpd->tlsload(certfile, keyfile, alpn);
 	if(conf == nil)
-		return ce;
+		return (ce, nil);
 	conf.handshake = handshake;
+	(ok, ac) := sys->announce(addr);
+	if(ok < 0)
+		return (sys->sprint("%r"), nil);
+	laddr := netaddr(ac.dir);
 	lfront = f;
 	c := ref Httpd->Conf(conf);
 	le := httpd->accepttlsconf(ac, c, listenfront, nil);
-	if(le == nil)
-		spawn watchtls(c, root, certfile, keyfile, alpn, handshake,
-			tlsgenof(root));
-	return le;
+	if(le != nil)
+		return (le, nil);
+	lastacs = ac :: lastacs;
+	spawn watchtls(c, root, certfile, keyfile, alpn, handshake,
+		tlsgenof(root));
+	return (nil, laddr);
+}
+
+stoptls()
+{
+	for(; lastacs != nil; lastacs = tl lastacs)
+		if((hd lastacs).cfd != nil)
+			sys->fprint((hd lastacs).cfd, "hangup");
 }
 
 Reloadms: con 1000;

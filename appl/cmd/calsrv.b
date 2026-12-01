@@ -73,17 +73,14 @@ init(nil: ref Draw->Context, args: list of string)
 	if(root == nil || base == nil || addr == nil || authaddr == nil ||
 	   certfile == nil || keyfile == nil || alpn == nil)
 		usage();
-	(ok, ac) := sys->announce(addr);
-	if(ok < 0){
-		sys->fprint(stderr, "calsrv: announce %s: %r\n", addr);
-		raise "fail:announce";
-	}
-	e := calsrv->listen(ac, root, base, authaddr, certfile, keyfile,
-		alpn, handshake);
+	(e, laddr) := calsrv->servetls(addr, root, base, authaddr, certfile,
+		keyfile, alpn, handshake);
 	if(e != nil){
 		sys->fprint(stderr, "calsrv: %s\n", e);
 		raise "fail:listen";
 	}
+	if(laddr != nil)
+		sys->fprint(stderr, "calsrv: listening on %s\n", laddr);
 	for(;;)
 		sys->sleep(60*1000);
 }

@@ -57,8 +57,11 @@ Calsrv: module
 	frontauth:	fn(srv: ref Server, acl: ref Acl,
 			   authsrvaddr: string): ref Front;
 
-	# Start a TLS listener on an announced connection: store, ACL,
-	# authsrv and PEM loading, then Httpd.accepttls.
-	listen:	fn(ac: Sys->Connection, root, base, authsrvaddr,
-		   certfile, keyfile, alpn: string, handshake: int): string;
+	# Start a TLS listener: store, ACL, authsrv and PEM loading, then
+	# Httpd.servetls.  Returns the error and the announced address.
+	servetls:	fn(addr, root, base, authsrvaddr,
+			   certfile, keyfile, alpn: string, handshake: int):
+				(string, string);
+	# hang up the listeners started by servetls
+	stoptls:	fn();
 };
