@@ -23,12 +23,15 @@ Caldev: module
 		lastseq:	big;
 		base:	big;
 		today:	string;
+		shown:	array of string;	# display collections; nil: all
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
 	setday:	fn(s: ref Store, day: string): string;
+	setdisplay:	fn(s: ref Store, names: array of string): string;
+	display:	fn(s: ref Store): array of string;
 	collections:	fn(s: ref Store): array of string;
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;

@@ -56,6 +56,28 @@ setday(s: ref Store, day: string): string
 	return nil;
 }
 
+setdisplay(s: ref Store, names: array of string): string
+{
+	for(i := 0; i < len names; i++){
+		if(!validname(names[i]))
+			return "caldev: bad collection name";
+		found := 0;
+		cs := collections(s);
+		for(j := 0; j < len cs; j++)
+			if(cs[j] == names[i])
+				found = 1;
+		if(!found)
+			return "caldev: no collection " + names[i];
+	}
+	s.st.shown = names;
+	return nil;
+}
+
+display(s: ref Store): array of string
+{
+	return s.st.shown;
+}
+
 collections(s: ref Store): array of string
 {
 	# Objects make a collection, and so does metadata: an empty
@@ -122,7 +144,7 @@ initstore(r: string): (ref Store, string)
 	ensuredir(root);
 	ensuredir(root + "/objects");
 	ensuredir(root + "/collections");
-	st := ref State(root, big 0, big 0, curday(), nil);
+	st := ref State(root, big 0, big 0, curday(), nil, nil);
 	s := ref Store(root, st);
 	return (s, reload(s));
 }
@@ -980,6 +1002,14 @@ collect(st: ref State, from, t1: big): array of ref Ev
 	a: array of ref Ev;
 	for(l := st.live; l != nil; l = tl l){
 		e := hd l;
+		if(len st.shown > 0){
+			seen := 0;
+			for(k := 0; k < len st.shown; k++)
+				if(st.shown[k] == e.collection)
+					seen = 1;
+			if(!seen)
+				continue;
+		}
 		(data, rerr) := read(ref Store(st.root, st), e.collection, e.uid);
 		if(rerr != nil)
 			continue;

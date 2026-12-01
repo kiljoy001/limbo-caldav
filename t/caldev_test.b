@@ -46,6 +46,17 @@ allday(uid, day, end, summary: string): array of byte
 		"SUMMARY:"+summary+"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
 }
 
+ctl(cmd: string): int
+{
+	fd := sys->open("/mnt/cal/ctl", Sys->OWRITE);
+	if(fd == nil)
+		return -1;
+	data := array of byte (cmd + "\n");
+	n := sys->write(fd, data, len data);
+	fd = nil;
+	return n == len data;
+}
+
 readpath(path: string): (array of byte, string)
 {
 	fd := sys->open(path, Sys->OREAD);
@@ -293,6 +304,53 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(err == nil && data != nil, "reload read");
 	if(data != nil)
 		t.assert(strstr(string data, "08:00  Reloaded") >= 0, "reload picked up u6");
+
+	# ctl surface: display collections, listen, key, tls.
+	other := ics("o1", "20260115T150000Z", "20260115T160000Z", "Other", "");
+	(e, err) = caldev->write(st, "other", "o1", other);
+	t.assert(err == nil, "seed other: " + err);
+	t.assert(ctl("reload") == 1, "ctl reload sees other");
+	t.assert(ctl("collections cal") == 1, "ctl collections cal");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
+	t.assert(data != nil && strstr(string data, "Other") < 0, "display hides other");
+	t.assert(ctl("collections") == 1, "ctl collections clears");
+	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
+	t.assert(data != nil && strstr(string data, "Other") >= 0, "clear shows other");
+	t.assert(ctl("collections nope") != 1, "unknown collection refused");
+	t.assert(ctl("listen http 127.0.0.1:0") == 1, "ctl listen");
+	t.assert(ctl("listen bogus 1") != 1, "bad listener refused");
+
+	keyfile := root + "/testkey";
+	kfd := sys->create(keyfile, Sys->OWRITE, 8r600);
+	if(kfd != nil){
+		sys->write(kfd, array of byte "key\n", 4);
+		kfd = nil;
+	}
+	t.assert(ctl("key " + keyfile) == 1, "ctl key");
+	t.assert(ctl("tls reload") != 1, "tls needs files");
+	sys->create(root + "/tls", Sys->OREAD, 8r777|Sys->DMDIR);
+	cfd := sys->create(root + "/tls/cert.pem", Sys->OWRITE, 8r600);
+	if(cfd != nil){
+		sys->write(cfd, array of byte "cert\n", 5);
+		cfd = nil;
+	}
+	kfd = sys->create(root + "/tls/key.pem", Sys->OWRITE, 8r600);
+	if(kfd != nil){
+		sys->write(kfd, array of byte "key\n", 4);
+		kfd = nil;
+	}
+	t.assert(ctl("tls reload") == 1, "tls reload");
+	t.assert(ctl("tls reload") == 1, "tls reload again");
+	t.assert(ctl("collections cal") == 1, "display set for config");
+	(data, err) = readpath(root + "/config");
+	t.assert(err == nil, "read store config: " + err);
+	if(data != nil){
+		cfg := string data;
+		t.assert(strstr(cfg, "display cal") >= 0, "config display");
+		t.assert(strstr(cfg, "listen http 127.0.0.1:0") >= 0, "config listen");
+		t.assert(strstr(cfg, "key " + keyfile) >= 0, "config key");
+		t.assert(strstr(cfg, "tlsgen 2") >= 0, "config tlsgen");
+	}
 
 	sys->unmount(nil, "/mnt/cal");
 	testing->reap();

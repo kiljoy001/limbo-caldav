@@ -358,7 +358,8 @@ reload.
 	ctl                     read: status; write: server/config/gc verbs
 	status                  one line: serving, collections, last sync
 	                        or last error
-	config                  read-only: root, collections, links (no secrets)
+	config                  read-only: root, collections, links,
+	                        display set, listeners, key path, tls generation
 	calendar/
 		index           Wada tile page (2.1)
 		YYYY-MM-DD      Wada day view (2.2)
@@ -446,11 +447,28 @@ committed on clunk through `Caldev.write`; `Remove` calls
 object whose UID does not match its filename is refused on clunk.  Raw
 objects are also served under `tasks/objects/` when they hold a VTODO.
 `config` lists the store root, collections and links without
-credentials.  `status` is the server's line (never the Wada subtitle).
-`ctl` reads `ok` and accepts `reload`, `compact`, `gc [grace]` and
-`sync [name]` (run the link, or write `sync/request` when no links are
-configured); `collections`, `listen`, `key`, `tls reload` remain
-planned.
+credentials, plus the display set, listener addresses, key path and
+TLS generation.  `status` is the server's line (never the Wada
+subtitle).
+
+`ctl` reads `ok` and accepts:
+
+- `reload`, `compact`, `gc [grace]`: store maintenance.
+- `sync [name]`: run the link, or write `sync/request` when no links
+  are configured.
+- `collections [<name>...]`: set the Wada display set, after checking
+  every name exists; with no names it clears the set and the views use
+  every collection.  The set is saved in `store/config` and restored
+  at startup; only `calendar/`, `calendar.status` and the JSON views
+  are filtered, `calendars/` remains the whole store.
+- `listen http|9p <addr>`: record the address for the HTTP or 9P
+  listener in `store/config`.  Starting the listener is still
+  `calsrv`/`caldev -l` work.
+- `key <path>` (no path clears): record a readable server key file;
+  the authenticated 9P listener uses it when that listener exists.
+- `tls reload`: re-read `store/tls/cert.pem` and `store/tls/key.pem`,
+  fail if either is missing, and advance `tlsgen` in `store/config`.
+  The TLS server itself is still to come.
 
 ---
 
@@ -1005,12 +1023,15 @@ Caldev: module
 		lastseq:	big;
 		base:	big;		# snapshot base; older tokens are refused
 		today:	string;		# calendar view date, -T in tests
+		shown:	array of string;	# display collections; nil: all
 		live:	list of ref Entry;
 	};
 	Store: adt { root: string; st: ref State; };
 
 	initstore:	fn(root: string): (ref Store, string);
 	setday:	fn(s: ref Store, day: string): string;
+	setdisplay:	fn(s: ref Store, names: array of string): string;
+	display:	fn(s: ref Store): array of string;
 	collections:	fn(s: ref Store): array of string;
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;

@@ -57,6 +57,11 @@ links: array of ref Link;
 locks: array of ref Lockent;
 lastsync: string;
 lasterr: string;
+shown: array of string;
+listenhttp: string;
+listen9p: string;
+keypath: string;
+tlsgen: int;
 
 Qroot, Qctl, Qstatus, Qcalendar, Qindex, Qcalstatus, Qcalendars,
 Quser, Qcolldir, Qobj, Qetag, Qdaydir, Qdayfile, Qdayjson, Qrangedir,
@@ -324,6 +329,22 @@ init(nil: ref Draw->Context, args: list of string)
 				todos = appendobj(todos, objs[j]);
 				break;
 			}
+	loadconfig();
+	if(len shown > 0){
+		keep: array of string;
+		for(i = 0; i < len shown; i++)
+			for(j = 0; j < len colls; j++)
+				if(colls[j] == shown[i]){
+					keep = appendstr(keep, shown[i]);
+					break;
+				}
+		shown = keep;
+		if(len shown > 0){
+			terr := caldev->setdisplay(store, shown);
+			if(terr != nil)
+				raise "fail:" + terr;
+		}
+	}
 
 	styx = load Styx Styx->PATH;
 	if(styx == nil)
@@ -678,6 +699,81 @@ commit(c: ref Fid): string
 	return nil;
 }
 
+writewhole(path: string, data: array of byte): string
+{
+	fd := sys->create(path, Sys->OWRITE|Sys->OTRUNC, 8r666);
+	if(fd == nil)
+		return sys->sprint("%r");
+	n := 0;
+	while(n < len data){
+		m := sys->write(fd, data[n:], len data - n);
+		if(m <= 0){
+			fd = nil;
+			return sys->sprint("%r");
+		}
+		n += m;
+	}
+	fd = nil;
+	return nil;
+}
+
+cfgpath(): string
+{
+	return store.root + "/config";
+}
+
+loadconfig()
+{
+	(data, err) := slurp(cfgpath());
+	if(err != nil || data == nil)
+		return;
+	(nl, lines) := sys->tokenize(string data, "\n");
+	nl = nl;
+	for(; lines != nil; lines = tl lines){
+		line := hd lines;
+		if(len line == 0 || line[0] == '#')
+			continue;
+		f := split(line);
+		if(len f < 2)
+			continue;
+		case f[0] {
+		"display" =>
+			shown = nil;
+			for(i := 1; i < len f; i++)
+				shown = appendstr(shown, f[i]);
+		"listen" =>
+			if(len f >= 3){
+				if(f[1] == "http")
+					listenhttp = f[2];
+				else if(f[1] == "9p")
+					listen9p = f[2];
+			}
+		"key" => keypath = f[1];
+		"tlsgen" => tlsgen = int f[1];
+		}
+	}
+}
+
+saveconfig(): string
+{
+	s := "";
+	if(len shown > 0){
+		s += "display";
+		for(i := 0; i < len shown; i++)
+			s += " " + shown[i];
+		s += "\n";
+	}
+	if(listenhttp != "")
+		s += "listen http " + listenhttp + "\n";
+	if(listen9p != "")
+		s += "listen 9p " + listen9p + "\n";
+	if(keypath != "")
+		s += "key " + keypath + "\n";
+	if(tlsgen > 0)
+		s += "tlsgen " + string tlsgen + "\n";
+	return writewhole(cfgpath(), array of byte s);
+}
+
 slurp(path: string): (array of byte, string)
 {
 	fd := sys->open(path, Sys->OREAD);
@@ -749,6 +845,20 @@ configtext(): array of byte
 	for(i = 0; i < len links; i++)
 		s += "link " + links[i].name + " " + links[i].coll + " " +
 			links[i].url + "\n";
+	if(len shown > 0){
+		s += "display";
+		for(i = 0; i < len shown; i++)
+			s += " " + shown[i];
+		s += "\n";
+	}
+	if(listenhttp != "")
+		s += "listen http " + listenhttp + "\n";
+	if(listen9p != "")
+		s += "listen 9p " + listen9p + "\n";
+	if(keypath != "")
+		s += "key " + keypath + "\n";
+	if(tlsgen > 0)
+		s += "tlsgen " + string tlsgen + "\n";
 	return array of byte s;
 }
 
@@ -864,6 +974,57 @@ ctlcmd(s: string): string
 		terr = caldev->gc(store, grace);
 		if(terr != nil)
 			return terr;
+		return nil;
+	"collections" =>
+		names: array of string;
+		for(i := 1; i < len f; i++)
+			names = appendstr(names, f[i]);
+		terr: string;
+		terr = caldev->setdisplay(store, names);
+		if(terr != nil)
+			return terr;
+		shown = names;
+		terr = saveconfig();
+		if(terr != nil)
+			return "config: " + terr;
+		return nil;
+	"listen" =>
+		if(len f < 3 || (f[1] != "http" && f[1] != "9p"))
+			return "usage: listen http|9p <addr>";
+		if(f[1] == "http")
+			listenhttp = f[2];
+		else
+			listen9p = f[2];
+		terr: string;
+		terr = saveconfig();
+		if(terr != nil)
+			return "config: " + terr;
+		return nil;
+	"key" =>
+		if(len f < 2){
+			keypath = "";
+		}else{
+			if(sys->open(f[1], Sys->OREAD) == nil)
+				return "key: cannot read " + f[1];
+			keypath = f[1];
+		}
+		terr: string;
+		terr = saveconfig();
+		if(terr != nil)
+			return "config: " + terr;
+		return nil;
+	"tls" =>
+		if(len f < 2 || f[1] != "reload")
+			return "usage: tls reload";
+		(cd, cerr) := slurp(store.root + "/tls/cert.pem");
+		(kd, kerr) := slurp(store.root + "/tls/key.pem");
+		if(cerr != nil || kerr != nil || cd == nil || kd == nil)
+			return "tls: cert.pem and key.pem are required";
+		tlsgen++;
+		terr: string;
+		terr = saveconfig();
+		if(terr != nil)
+			return "config: " + terr;
 		return nil;
 	"sync" =>
 		name := "";
