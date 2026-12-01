@@ -167,6 +167,8 @@ EOF
 
 cp "$repo/module/caldev.m" "$repo/module/caldav.m" "$repo/module/calsync.m" "$root/module/"
 
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldev.dis" \
+	"$repo/appl/lib/caldev.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldav.dis" \
 	"$repo/appl/lib/caldav.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/calsync.dis" \
