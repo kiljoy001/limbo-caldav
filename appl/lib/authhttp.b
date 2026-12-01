@@ -8,6 +8,9 @@ include "sys.m";
 
 include "authhttp.m";
 
+include "authsrv.m";
+	authsrv: Authsrv;
+
 addr := "/mnt/authsrv";
 
 init(a: string): string
@@ -17,7 +20,10 @@ init(a: string): string
 		return "authhttp: no Sys";
 	if(a != nil && a != "")
 		addr = a;
-	return nil;
+	authsrv = load Authsrv Authsrv->PATH;
+	if(authsrv == nil)
+		return "authhttp: no Authsrv";
+	return authsrv->init(addr);
 }
 
 strstr(s, sub: string): int
@@ -96,34 +102,16 @@ check(user, pass: string): Result
 	}
 	if(user == "" || strstr(user, "\n") >= 0 || strstr(pass, "\n") >= 0)
 		return ("", "authhttp: bad credential");
-	fd := sys->open(addr + "/userpasswd", Sys->ORDWR);
-	if(fd == nil)
-		return ("", "authhttp: authsrv: " + sys->sprint("%r"));
-	req := array of byte (user + "\n" + pass + "\n");
-	n := 0;
-	while(n < len req){
-		m := sys->write(fd, req[n:], len req - n);
-		if(m <= 0){
-			fd = nil;
-			return ("", "authhttp: write: " + sys->sprint("%r"));
-		}
-		n += m;
-	}
-	sys->seek(fd, big 0, Sys->SEEKSTART);
-	buf := array[128] of byte;
-	m := sys->read(fd, buf, len buf);
-	fd = nil;
-	if(m <= 0)
-		return ("", "authhttp: no reply");
-	line := string buf[0:m];
-	i := strstr(line, "\n");
-	if(i >= 0)
-		line = line[0:i];
-	case line {
-	"ok" => return (user, "");
-	"deny" => return ("", "authhttp: denied");
-	"throttled" => return ("", "authhttp: throttled");
-	}
+	r := authsrv->userpasswd(user, array of byte pass);
+	if(r.status == Authsrv->Ok)
+		return (user, "");
+	why := r.why;
+	if(why == nil || why == "")
+		why = "denied";
+	if(r.status == Authsrv->Throttled)
+		return ("", "authhttp: throttled " + why);
+	if(r.status == Authsrv->Deny)
+		return ("", "authhttp: " + why);
 	return ("", "authhttp: bad reply");
 }
 

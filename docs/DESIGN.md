@@ -967,7 +967,8 @@ form with `oldsecret`/`secretform`
 (`.ref/module/security.m:64-65`).  Keyfs serves only the user that
 started it (`.ref/appl/cmd/auth/keyfs.b:327-333`), so this is the only
 way for one local service to check all accounts.  `authsrv` returns
-only `ok`/`deny`/`throttled`; it never returns a secret.  It is local
+only `ok`/`deny`/`throttled` and an account version; it never returns
+a secret.  It is local
 (no network); calsrv only mounts `/mnt/authsrv`.
 
 **No plaintext at rest.**  calsrv uses the Basic password only for the
@@ -986,7 +987,8 @@ off on its own port, which is not calsrv.
 successful `(user, hash(Authorization))` for 10 minutes (bounded, 256
 entries) and the connection's user for its lifetime.  A password
 change bumps an account version returned by authsrv; a cache hit
-checks it, so the old credential stops working.  Failures are
+checks it, so the old credential stops working.  The service returns
+the version now; the cache that compares it comes next.  Failures are
 rate-limited per source and user with `Login->charge`/`cleared`
 (`.ref/module/security.m:110-115`), with a delay and a cap.  TLS
 keys/certs are files, not keys in the tree; `tls reload` re-reads them.
@@ -1053,8 +1055,8 @@ module/caldev9p.m       appl/lib/caldev9p.b
 module/caldav.m         appl/lib/caldav.b
 module/calsync.m        appl/lib/calsync.b
 module/xmlutil.m        appl/lib/xmlutil.b
-module/authsrv.m        (new local check client; service in
-                        appl/cmd/auth/authsrv.b)
+module/authsrv.m        appl/lib/authsrv.b (client and service)
+                        appl/cmd/auth/authsrv.b
                         appl/cmd/caldev.b
                         appl/cmd/calsrv.b
                         appl/cmd/calsync.b
@@ -1519,11 +1521,11 @@ and not persisted or logged; the verified
 `(user, hash(Authorization))` cache lives here.  A missing authsrv or a
 denied check is an error; there is no fallback.
 
-Implemented: `check` opens `<addr>/userpasswd` ORDWR, writes
-`user\npassword\n`, reads `ok`, `deny` or `throttled`, and returns the
-user on `ok`; `authorize` decodes Basic first.  `Calsrv.frontauth`
-wires `authhttp->check` into a Front, while tests can still pass a stub
-`verify`.  The 10-minute `(user, hash)` cache is not in this slice.
+Implemented: `check` calls `Authsrv.userpasswd`; it no longer opens
+the authsrv file itself.  `authorize` decodes Basic first.
+`Calsrv.frontauth` wires `authhttp->check` into a Front, while tests can
+still pass a stub `verify`.  The 10-minute `(user, hash)` cache is not
+in this slice.
 
 ### 8.10 `styxauth.m`
 
@@ -1593,6 +1595,8 @@ Authsrv: module
 
 	init:	fn(addr: string): string;
 	userpasswd: fn(user: string, password: array of byte): Reply;
+	# service side: post userpasswd at addr, serving the keyfs tree
+	post:	fn(addr, keydb: string): string;
 }
 ```
 
@@ -1603,6 +1607,24 @@ keyfs serves it all accounts
 (`.ref/appl/cmd/auth/keyfs.b:327-333`); calsrv never mounts keyfs.  It
 is local (`/mnt/authsrv`, 9P, no network) and rate-limits with
 `Login->charge`/`cleared`.
+
+Implemented: `post` binds `#s` over the address directory, posts
+`userpasswd`, and serves one request per open by fid.  A request is
+`user\npassword\n`; a reply is `ok <version>`, `deny [why]` or
+`throttled <seconds>`.  `charge` runs before the account is examined
+(a missing fail file is closed, not open); `cleared` runs on success.
+The service reads `<keydb>/<user>/status`, `expire` and `secret`,
+refuses disabled and expired accounts, accepts the old secret form with
+`oldsecret` and writes the new form back, and reports the version as a
+32-bit FNV-1a hash of the secret, so it changes exactly when the secret
+does.  `appl/cmd/auth/authsrv.b` is the command (`-m addr`, `-k keydb`);
+the service logic lives in the library so tests post it in process.
+
+`t/authsrv_test.b` builds a plain keyfs tree with `Login->secret` (and
+`oldsecret` for one account) and checks right, wrong, unknown, bad-name,
+disabled, expired, old-form upgrade, version change and the lock after
+ten failures.  It creates `/keydb` in the test root and removes
+`loginfail` first, so a run does not inherit a lock.
 
 ### 8.13 `calsync.m` (sync layer)
 
