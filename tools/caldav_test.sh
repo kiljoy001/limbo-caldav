@@ -18,6 +18,7 @@ user=ann
 pass=secret
 tmp=$(mktemp -d /tmp/opencode/caldav-test.XXXXXX)
 pid=
+tls_pid=
 clean=
 
 cleanup()
@@ -26,9 +27,14 @@ cleanup()
 		kill "$pid" 2>/dev/null || true
 		wait "$pid" 2>/dev/null || true
 	fi
+	if [ -n "$tls_pid" ]; then
+		kill "$tls_pid" 2>/dev/null || true
+		wait "$tls_pid" 2>/dev/null || true
+	fi
 	if [ -n "$clean" ]; then
 		rm -rf "$tmp"
 		rm -f "$root/tmp/opencode/caldav.conf" "$root/tmp/opencode/sync.links"
+		rm -f "$root/lib/certs/limbo-test-ca.der"
 	fi
 }
 trap cleanup EXIT INT TERM
@@ -154,12 +160,95 @@ case $code in
 	;;
 esac
 
+# A second Radicale over TLS, with a test CA installed in the emu root.
+tls_port=${CALDAV_TLS_PORT:-52328}
+mkdir -p "$tmp/tls" "$tmp/tlsdata"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/tls/ca.key" \
+	-out "$tmp/tls/ca.pem" -days 2 -subj "/CN=Limbo Test CA" \
+	-addext "basicConstraints=critical,CA:TRUE" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes -keyout "$tmp/tls/srv.key" \
+	-out "$tmp/tls/srv.csr" -subj "/CN=127.0.0.1" >/dev/null 2>&1
+printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$tmp/tls/ext.cnf"
+openssl x509 -req -in "$tmp/tls/srv.csr" -CA "$tmp/tls/ca.pem" \
+	-CAkey "$tmp/tls/ca.key" -CAcreateserial -out "$tmp/tls/srv.pem" \
+	-days 2 -extfile "$tmp/tls/ext.cnf" >/dev/null 2>&1
+openssl x509 -in "$tmp/tls/ca.pem" -outform DER \
+	-out "$root/lib/certs/limbo-test-ca.der"
+
+cat > "$tmp/tls/config" <<EOF
+[server]
+hosts = 127.0.0.1:$tls_port
+ssl = True
+certificate = $tmp/tls/srv.pem
+key = $tmp/tls/srv.key
+
+[auth]
+type = htpasswd
+htpasswd_filename = $tmp/users
+htpasswd_encryption = bcrypt
+
+[rights]
+type = owner_only
+
+[storage]
+type = multifilesystem
+filesystem_folder = $tmp/tlsdata
+
+[logging]
+level = warning
+EOF
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/home/scott/Repo/radicale \
+	"$repo/.venv/bin/python" -m radicale --config "$tmp/tls/config" \
+	> "$tmp/tls/radicale.log" 2>&1 &
+tls_pid=$!
+ready=0
+n=0
+while [ "$n" -lt 100 ]; do
+	if curl -skf -u "$user:$pass" -o /dev/null \
+		-X PROPFIND -H 'Depth: 0' -H 'Content-Type: application/xml' \
+		--data '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>' \
+		"https://127.0.0.1:$tls_port/"; then
+		ready=1
+		break
+	fi
+	n=$((n + 1))
+	sleep 0.1
+done
+if [ "$ready" -ne 1 ]; then
+	echo "caldav_test: TLS Radicale did not start" >&2
+	tail -n 20 "$tmp/tls/radicale.log" >&2 || true
+	exit 1
+fi
+code=$(curl -sk -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X MKCALENDAR -H 'Content-Type: application/xml' \
+	--data '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"/>' \
+	"https://127.0.0.1:$tls_port/$user/tls/")
+case $code in
+201|405) ;;
+*)
+	echo "caldav_test: TLS MKCALENDAR returned $code" >&2
+	exit 1
+	;;
+esac
+tseed=$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:tl1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\nSUMMARY:TLS\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+code=$(printf '%s' "$tseed" | curl -sk -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X PUT -H 'Content-Type: text/calendar; charset=utf-8' --data-binary @- \
+	"https://127.0.0.1:$tls_port/$user/tls/tl1.ics")
+case $code in
+201|204) ;;
+*)
+	echo "caldav_test: TLS seed PUT returned $code" >&2
+	exit 1
+	;;
+esac
+
 mkdir -p "$root/tmp/opencode" "$root/dis/lib" "$root/t"
 cat > "$root/tmp/opencode/caldav.conf" <<EOF
 url=http://127.0.0.1:$port/$user/cal/
 sync_url=http://127.0.0.1:$port/$user/sync/
 user=$user
 pass=$pass
+tls_url=https://127.0.0.1:$tls_port/$user/tls/
 user2=bob
 pass2=$pass
 EOF

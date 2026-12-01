@@ -37,16 +37,16 @@ hassuffix(s, suf: string): int
 }
 
 # key=value lines from the harness.
-readconf(path: string): (string, string, string, string, string, int)
+readconf(path: string): (string, string, string, string, string, string, int)
 {
 	fd := sys->open(path, Sys->OREAD);
 	if(fd == nil)
-		return ("", "", "", "", "", 0);
+		return ("", "", "", "", "", "", 0);
 	buf := array[4096] of byte;
 	n := sys->read(fd, buf, len buf);
 	if(n <= 0)
-		return ("", "", "", "", "", 0);
-	url, user, pass, user2, pass2: string;
+		return ("", "", "", "", "", "", 0);
+	url, user, pass, user2, pass2, tls_url: string;
 	(nf, f) := sys->tokenize(string buf[0:n], "\n");
 	for(; f != nil; f = tl f){
 		line := hd f;
@@ -61,11 +61,12 @@ readconf(path: string): (string, string, string, string, string, int)
 		"pass" => pass = val;
 		"user2" => user2 = val;
 		"pass2" => pass2 = val;
+		"tls_url" => tls_url = val;
 		}
 	}
 	if(url == "" || user == "")
-		return ("", "", "", "", "", 0);
-	return (url, user, pass, user2, pass2, 1);
+		return ("", "", "", "", "", "", 0);
+	return (url, user, pass, user2, pass2, tls_url, 1);
 }
 
 findcal(infos: array of ref Info, url: string): ref Info
@@ -85,7 +86,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:load";
 	testing->init();
 
-	(url, user, pass, user2, pass2, ok) := readconf(confpath);
+	(url, user, pass, user2, pass2, tls_url, ok) := readconf(confpath);
 	if(!ok){
 		sys->print("caldav: no %s; skipped (run tools/caldav_test.sh)\n", confpath);
 		return;
@@ -206,6 +207,24 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(perr2 == nil, "put replace: " + perr2);
 	t.assert(e2 != nil && e2 != e1, "replace changes the etag");
 
+	# If-Match: * means the object must exist.
+	ex := href + "exists1.ics";
+	exe, exerr: string;
+	(exe, exerr) = c.put(ex, event("exists1", "First"), "*");
+	t.assert(exerr == nil, "exists create: " + exerr);
+	exe2, exerr2: string;
+	(exe2, exerr2) = c.putexists(ex, event("exists1", "Second"));
+	t.assert(exerr2 == nil, "putexists: " + exerr2);
+	t.assert(exe2 != nil && exe2 != exe, "putexists new etag");
+	(exi, exierr) := c.get(ex);
+	t.assert(exierr == nil && exi != nil, "get exists: " + exierr);
+	if(exi != nil)
+		t.assert(strstr(string exi.data, "Second") >= 0, "putexists body");
+	mis, miserr: string;
+	(mis, miserr) = c.putexists(href + "no-such-exists.ics", event("noex", "No"));
+	t.assert(miserr != nil && caldav->errclass(miserr) == caldav->Econflict, "putexists missing is conflict");
+	t.assert(c.delete(ex, exe2) == nil, "delete exists");
+
 	sch: array of ref Change;
 	stok, stok2: string;
 	(sch, stok, cerr) = c.sync("");
@@ -246,6 +265,36 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 	(it, cerr) = c.get(third);
 	t.assert(it == nil && caldav->errclass(cerr) == caldav->Estorage, "deleted object gone");
+
+	# The same client over TLS, with the test CA in /lib/certs.
+	if(tls_url != ""){
+		tc: ref Client;
+		terr: string;
+		(tc, terr) = caldav->open(ref Collection("tls", tls_url, ""),
+			ref Cred(user, pass), 20000);
+		t.assert(tc != nil, "TLS open: " + terr);
+		if(tc != nil){
+			tinfos: array of ref Info;
+			(tinfos, terr) = tc.calendars();
+			t.assert(terr == nil && len tinfos >= 1, "TLS calendars: " + terr);
+			titem: ref Item;
+			(titem, terr) = tc.get(tls_url + "tl1.ics");
+			t.assert(terr == nil && titem != nil, "TLS get: " + terr);
+			if(titem != nil)
+				t.assert(strstr(string titem.data, "UID:tl1") >= 0, "TLS body");
+			tn := tls_url + "tlsnew.ics";
+			tne: string;
+			(tne, terr) = tc.put(tn, event("tlsnew", "Over TLS"), "*");
+			tne = tne;
+			t.assert(terr == nil, "TLS put: " + terr);
+			(titem, terr) = tc.get(tn);
+			t.assert(terr == nil && titem != nil, "TLS get new: " + terr);
+			te := "";
+			if(titem != nil)
+				te = titem.etag;
+			t.assert(tc.delete(tn, te) == nil, "TLS delete");
+		}
+	}
 
 	# Time-range filtering and C:expand (RFC 4791 9.9).
 	rangeitems: array of ref Item;

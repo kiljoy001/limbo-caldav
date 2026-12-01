@@ -24,6 +24,8 @@ Caldav: module
 		get:		fn(c: self ref Client, href: string): (ref Item, string);
 		put:		fn(c: self ref Client, href: string, data: array of byte,
 				   ifmatch: string): (string, string);
+		putexists:	fn(c: self ref Client, href: string,
+				   data: array of byte): (string, string);
 		delete:		fn(c: self ref Client, href, ifmatch: string): string;
 	};
 	open:	fn(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string);

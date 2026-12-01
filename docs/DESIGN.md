@@ -1205,6 +1205,8 @@ Caldav: module
 		get:		fn(c: self ref Client, href: string): (ref Item, string);
 		put:		fn(c: self ref Client, href: string, data: array of byte,
 				   ifmatch: string): (string, string);
+		putexists:	fn(c: self ref Client, href: string,
+				   data: array of byte): (string, string);
 		delete:		fn(c: self ref Client, href, ifmatch: string): string;
 	};
 	open:	fn(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string);
@@ -1215,6 +1217,8 @@ Caldav: module
 
 `put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
 for create; anything else is `If-Match`; empty means no condition.
+`putexists` is the other direction, `If-Match: *`: replace only if the
+object exists, otherwise `Econflict`.
 `put` returns the ETag the server reports for the stored object.
 `delete` takes the same `If-Match` value.  `queryrange` adds `C:time-range` (UTC `YYYYMMDDTHHMMSSZ`) inside the
 component filter; with `expand` it also sends RFC 4791 9.9
@@ -1665,6 +1669,13 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
   `<uid>.etag`, and writes through the remote's normal 9P path, so
   the remote validation, store lock and log all apply.  `-A` no-auth
   is only for loopback tests.
+- **TLS and auth:** the client's HTTPS path is exercised against a
+  second Radicale on 127.0.0.1 with a test CA installed in
+  `/lib/certs`; GET, PUT and DELETE all work.  HTTP Digest is not
+  implemented: Radicale 3.9 has no Digest auth backend (its backends
+  are Basic htpasswd, remote-user and external services), and
+  webclient has no Digest state machine to drive, so Basic is the only
+  tested HTTP authentication.
 - **Credentials:** HTTP uses a factotum key
   `proto=pass service=caldav server=<host> role=client`, read with
   `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`); the
@@ -1875,8 +1886,11 @@ and store under `/tmp/opencode`, creates the fixture calendars (one
 for the client tests, one for sync), writes the client config and the
 `-f` links file, then runs `limbtest` on `/t/caldav_test.dis`,
 `/t/calsync_test.dis` and `/t/caldevsync_test.dis`, and stops
-Radicale; it removes only its own temporary directory and the config
-files inside the emu root.  The calsrv auth
+Radicale; it removes only its own temporary directory, the config
+files inside the emu root and the test CA.  It also starts a second
+Radicale over TLS on 127.0.0.1 with a generated CA, installs the CA's
+DER under `/lib/certs`, and the client tests GET/PUT/DELETE through the
+HTTPS URL.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
 test root, create the `test` account with `auth/passwd`, and point
 calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`

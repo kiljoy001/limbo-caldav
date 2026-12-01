@@ -808,6 +808,31 @@ Client.put(c: self ref Client, href: string, data: array of byte,
 	return ("", "proto: PUT " + string resp.statuscode + " " + resp.status);
 }
 
+# PUT with If-Match: * : replace only if the object exists.
+Client.putexists(c: self ref Client, href: string,
+	data: array of byte): (string, string)
+{
+	hdrs := Header("Content-Type", "text/calendar; charset=utf-8") ::
+		Header("If-Match", "*") :: nil;
+	(resp, err) := call(c, "PUT", resolve(c.col.url, href), hdrs, data);
+	if(resp == nil)
+		return ("", err);
+	case resp.statuscode {
+	200 or 201 or 204 =>
+		etag := resp.hdrval("ETag");
+		if(etag == nil)
+			etag = "";
+		return (etag, nil);
+	401 or 403 =>
+		return ("", autherr(resp));
+	409 or 412 =>
+		return ("", "conflict: " + string resp.statuscode + " " + resp.status);
+	404 or 413 or 415 =>
+		return ("", "storage: " + string resp.statuscode + " " + resp.status);
+	}
+	return ("", "proto: PUT " + string resp.statuscode + " " + resp.status);
+}
+
 Client.delete(c: self ref Client, href, ifmatch: string): string
 {
 	hdrs: list of Header;
