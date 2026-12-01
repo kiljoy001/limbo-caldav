@@ -742,17 +742,31 @@ accepttls(ac: Sys->Connection, conf: ref Tlsconf,
 	  servefn: ref fn(r: ref Request): ref Response,
 	  l: ref Limits): string
 {
+	return accepttlsconf(ac, ref Conf(conf), servefn, l);
+}
+
+accepttlsconf(ac: Sys->Connection, c: ref Conf,
+	      servefn: ref fn(r: ref Request): ref Response,
+	      l: ref Limits): string
+{
 	if(sys == nil)
 		sys = load Sys Sys->PATH;
 	if((e := tlsinit()) != nil)
 		return e;
-	if(conf == nil || conf.certs == nil || len conf.key != 32)
+	if(c == nil || c.conf == nil || c.conf.certs == nil ||
+	   len c.conf.key != 32)
 		return "tls: server configuration is not loaded";
-	spawn tlsaccept(ac, conf, servefn, l);
+	spawn tlsaccept(ac, c, servefn, l);
 	return nil;
 }
 
-tlsaccept(ac: Sys->Connection, conf: ref Tlsconf,
+tlsupdate(c: ref Conf, conf: ref Tlsconf)
+{
+	if(c != nil)
+		c.conf = conf;
+}
+
+tlsaccept(ac: Sys->Connection, c: ref Conf,
 	  servefn: ref fn(r: ref Request): ref Response,
 	  l: ref Limits)
 {
@@ -761,8 +775,9 @@ tlsaccept(ac: Sys->Connection, conf: ref Tlsconf,
 		if(ok < 0)
 			return;
 		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
-		if(fd != nil)
-			spawn tlshandle(fd, conf, servefn, l);
+		cf := c.conf;
+		if(fd != nil && cf != nil)
+			spawn tlshandle(fd, cf, servefn, l);
 	}
 }
 

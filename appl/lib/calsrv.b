@@ -1004,7 +1004,51 @@ listen(ac: Sys->Connection, root, base, authsrvaddr,
 		return ce;
 	conf.handshake = handshake;
 	lfront = f;
-	return httpd->accepttls(ac, conf, listenfront, nil);
+	c := ref Httpd->Conf(conf);
+	le := httpd->accepttlsconf(ac, c, listenfront, nil);
+	if(le == nil)
+		spawn watchtls(c, root, certfile, keyfile, alpn, handshake,
+			tlsgenof(root));
+	return le;
+}
+
+Reloadms: con 1000;
+
+tlsgenof(root: string): int
+{
+	(data, e) := readall(root + "/config");
+	if(e != nil)
+		return 0;
+	(nl, lines) := sys->tokenize(string data, "\n");
+	for(; lines != nil; lines = tl lines){
+		(nf, f) := sys->tokenize(hd lines, " \t");
+		if(nf >= 2 && hd f == "tlsgen")
+			return atoi(hd tl f);
+	}
+	return 0;
+}
+
+# ctl tls reload re-reads the pair and advances tlsgen in config; a
+# connection accepted after that uses the new pair, one already open
+# keeps the pair it handshook with.
+watchtls(c: ref Httpd->Conf, root, certfile, keyfile, alpn: string,
+	 handshake, gen: int)
+{
+	for(;;){
+		sys->sleep(Reloadms);
+		g := tlsgenof(root);
+		if(g == gen)
+			continue;
+		(conf, e) := httpd->tlsload(certfile, keyfile, alpn);
+		if(conf == nil){
+			sys->fprint(sys->fildes(2), "calsrv: tls reload: %s\n", e);
+			gen = g;
+			continue;
+		}
+		conf.handshake = handshake;
+		httpd->tlsupdate(c, conf);
+		gen = g;
+	}
 }
 
 reqhdr(r: ref Httpd->Request, name: string): string

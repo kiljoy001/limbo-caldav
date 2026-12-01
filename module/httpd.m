@@ -34,6 +34,9 @@ Httpd: module
 		key:		array of byte;		# the leaf's P-256 scalar
 		handshake:	int;			# seconds, 0 is 10
 	};
+	Conf: adt {
+		conf:	ref Tlsconf;	# what the next connection uses
+	};
 
 	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
 	render:	fn(r: ref Response): array of byte;
@@ -57,4 +60,9 @@ Httpd: module
 	accepttls: fn(ac: Sys->Connection, conf: ref Tlsconf,
 		      serve: ref fn(r: ref Request): ref Response,
 		      l: ref Limits): string;
+	accepttlsconf: fn(ac: Sys->Connection, c: ref Conf,
+			  serve: ref fn(r: ref Request): ref Response,
+			  l: ref Limits): string;
+	# replace what new connections use; open ones keep their keys
+	tlsupdate: fn(c: ref Conf, conf: ref Tlsconf);
 };

@@ -82,6 +82,13 @@ writefile(path: string, a: array of byte)
 	fd = nil;
 }
 
+copyfile(src, dst: string)
+{
+	a := readfile(src);
+	if(a != nil)
+		writefile(dst, a);
+}
+
 event(uid, summary: string): array of byte
 {
 	return array of byte ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"+
@@ -267,6 +274,12 @@ init(nil: ref Draw->Context, nil: list of string)
 		afd = nil;
 	}
 
+	tlsdir := root + "/tls";
+	sys->create(tlsdir, Sys->OREAD, 8r777|Sys->DMDIR);
+	copyfile("/lib/testdata/tls/chain.pem", tlsdir + "/cert.pem");
+	copyfile("/lib/testdata/tls/leaf-key.pem", tlsdir + "/key.pem");
+	writefile(root + "/config", array of byte "tlsgen 1\n");
+
 	capath := "/lib/certs/limbo-test-ca.der";
 	ca := readfile(capath);
 	t.assert(ca != nil, "test CA installed");
@@ -280,8 +293,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	laddr := netaddr(ac.dir);
 	t.assert(laddr != nil, "local address");
 	e = calsrv->listen(ac, root, "https://127.0.0.1", adir,
-		"/lib/testdata/tls/chain.pem",
-		"/lib/testdata/tls/leaf-key.pem", "http/1.1", 2);
+		tlsdir + "/cert.pem", tlsdir + "/key.pem", "http/1.1", 2);
 	t.assert(e == nil, "listen: " + e);
 	if(e != nil)
 		raise "fail:listen";
@@ -321,13 +333,49 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(rc2 != nil)
 		rc2.close();
 
+	# tls reload: a new connection gets the new pair, an open one keeps
+	# the pair it handshook with
+	(oc, oe) := tlsdial(laddr, "limbo-test-leaf");
+	t.assert(oc != nil, "pre-reload handshake: " + oe);
+	copyfile("/lib/testdata/tls/chain2.pem", tlsdir + "/cert.pem");
+	copyfile("/lib/testdata/tls/leaf2-key.pem", tlsdir + "/key.pem");
+	writefile(root + "/config", array of byte "tlsgen 2\n");
+	gotnew := 0;
+	nc: ref Conn;
+	ne: string;
+	for(i := 0; i < 20 && !gotnew; i++){
+		(nc, ne) = tlsdial(laddr, "limbo-test-leaf2");
+		if(nc != nil){
+			gotnew = 1;
+			nc.close();
+		}else
+			sys->sleep(300);
+	}
+	t.assert(gotnew, "reload new certificate: " + ne);
+	(oldc, olde) := tlsdial(laddr, "limbo-test-leaf");
+	t.assert(oldc == nil, "old certificate retired: " + olde);
+	if(oldc != nil)
+		oldc.close();
+	if(oc != nil){
+		rq := "GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\n" +
+			"Authorization: Basic YW5uOnNlY3JldA==\r\n" +
+			"Connection: close\r\n\r\n";
+		t.asserteq(oc.write(array of byte rq, len rq), len rq,
+			"old connection write");
+		orr := readconn(oc);
+		t.assert(strstr(orr, "HTTP/1.1 200 OK\r\n") == 0,
+			"old connection still served");
+		t.assert(strstr(orr, "UID:a") > 0, "old connection body");
+		oc.close();
+	}
+
 	# a silent client is ended by the handshake watchdog
 	(wok, wac) := sys->announce("tcp!127.0.0.1!0");
 	t.assert(wok >= 0, "watchdog announce");
 	if(wok >= 0){
 		e = calsrv->listen(wac, root, "https://127.0.0.1", adir,
-			"/lib/testdata/tls/chain.pem",
-			"/lib/testdata/tls/leaf-key.pem", "http/1.1", 1);
+			tlsdir + "/cert.pem", tlsdir + "/key.pem",
+			"http/1.1", 1);
 		t.assert(e == nil, "watchdog listen: " + e);
 		if(e == nil){
 			(dok, wdc) := sys->dial("tcp!" + netaddr(wac.dir), nil);

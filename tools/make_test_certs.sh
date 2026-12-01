@@ -41,6 +41,26 @@ cat /home/scott/Repo/limbo-caldav/.scratch/pem/leaf-cert.pem \
     /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
 	> /home/scott/Repo/limbo-caldav/.scratch/pem/chain.pem
 
+# a second leaf from the same CA, for a TLS reload
+openssl ecparam -name prime256v1 -genkey -noout \
+	-out /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-sec1.pem
+openssl pkcs8 -topk8 -nocrypt \
+	-in /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-sec1.pem \
+	-out /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-key.pem
+openssl req -new -sha256 \
+	-key /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-key.pem \
+	-out /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2.csr \
+	-subj /CN=limbo-test-leaf2
+openssl x509 -req -sha256 -days 3650 \
+	-in /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2.csr \
+	-CA /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
+	-CAkey /home/scott/Repo/limbo-caldav/.scratch/pem/ca-key.pem \
+	-CAcreateserial \
+	-out /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-cert.pem
+cat /home/scott/Repo/limbo-caldav/.scratch/pem/leaf2-cert.pem \
+    /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
+	> /home/scott/Repo/limbo-caldav/.scratch/pem/chain2.pem
+
 # the CA in DER, for a client trust store
 openssl x509 -in /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
 	-outform DER \

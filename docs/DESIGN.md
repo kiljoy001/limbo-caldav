@@ -519,7 +519,8 @@ subtitle).
   the authenticated 9P listener uses it when that listener exists.
 - `tls reload`: re-read `store/tls/cert.pem` and `store/tls/key.pem`,
   fail if either is missing, and advance `tlsgen` in `store/config`.
-  The TLS server itself is still to come.
+  `calsrv` watches `tlsgen` and gives each new connection the new pair;
+  open connections keep theirs.
 
 ---
 
@@ -777,9 +778,12 @@ so closes the fd; a completed handshake sets the gate and the timer
 returns.  `maxhello` stays at the module's 16384 default; the HTTP
 limits of §5.2 apply only after the handshake.
 
-`ctl tls reload` reads the pair into a new `ServerConfig` and calls
-`checkserver`; only a valid pair replaces the live one, and only new
-accepts see it.  A running connection keeps its keys.
+`ctl tls reload` re-reads the pair and advances `tlsgen` in
+`store/config`.  `Calsrv.listen` watches that counter once a second: a
+changed generation loads and checks a new pair into its `Conf`, and
+only a valid pair replaces the live one.  Connections accepted after
+that use the new pair; a connection already open keeps the keys and
+certificate it handshook with.
 
 `serveconn` is now the fd wrapper over `serveio`, which reads and
 writes through an internal `Io` (two fds or a `Tls->Conn`), so the
@@ -1327,10 +1331,13 @@ and `tlsconf` refuses a missing name, a bad list or any protocol other
 than `http/1.1` without opening a file.  `tlsload` adds the file read
 (1 MiB cap), `pemblocks`, `p256key` and `checkserver`; it creates no
 socket.  The §5.5 TLS design says how `Tls->server` will use the result.
-The accept side is also here: `servetls` announces, `accepttls` runs the
-accept loop on an existing announcement, and each accepted fd goes to
-`Tls->server` in its own process group under the handshake watchdog;
-`serveio` then runs the HTTP loop over the `Tls->Conn`.  `Session` is
+The accept side is also here: `servetls` announces, `accepttls` (or
+`accepttlsconf` with a caller's `Conf`) runs the accept loop on an
+existing announcement, and each accepted fd goes to `Tls->server` in
+its own process group under the handshake watchdog; `serveio` then runs
+the HTTP loop over the `Tls->Conn`.  `Conf` is the per-listener cell
+read for each new connection; `tlsupdate(c, newconf)` swaps it, so a
+reload affects only connections accepted after the swap.  `Session` is
 the per-connection state: `serveio` makes one and puts it in every
 request, and the front end sets `user` after the first verified
 credential.  It is not a cache: `authhttp` still holds the timed cache.
@@ -2276,7 +2283,10 @@ the test CA in `/lib/certs` gets a 200 and the event; removing the CA
 makes the next handshake fail with a certificate error, and putting it
 back makes it work; plain HTTP on the port gets no HTTP response and is
 cut at the handshake deadline; a silent client is closed by a
-one-second watchdog.
+one-second watchdog.  For `ctl tls reload` the test opens a connection
+on the first pair, replaces the pair with a second leaf from the same
+CA and bumps `tlsgen`: a new connection verifies the second CN, the old
+CN no longer matches, and the first connection still answers a request.
 
 `t/authhttp_test.b` binds `#s` over a temporary directory, serves a
 file2chan `userpasswd` (`user\npassword\n` -> `ok <version>`, and
