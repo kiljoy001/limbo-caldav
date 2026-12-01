@@ -100,11 +100,6 @@ init(nil: ref Draw->Context, nil: list of string)
 	e1 = e1;
 	if(e1err != nil)
 		raise "fail:seed2:" + e1err;
-	afd := sys->create(root + "/acl", Sys->OWRITE, 8r600);
-	if(afd != nil){
-		sys->fprint(afd, "test cal r\n");
-		afd = nil;
-	}
 
 	keyfile := root + "/key";
 	cmd := load Cmd "/dis/auth/createsignerkey.dis";
@@ -139,12 +134,20 @@ init(nil: ref Draw->Context, nil: list of string)
 			m := sys->mount(cfd, nil, "/mnt/cala-net", Sys->MREPL|Sys->MCREATE, nil);
 			t.assert(m >= 0, "mount authenticated: " + sys->sprint("%r"));
 			if(m >= 0){
+				(data, err) = readpath("/mnt/cala-net/calendars/local/cal/acl1.ics");
+				t.assert(err != nil, "no ACL denies collections by default");
 				(data, err) = readpath("/mnt/cala-net/config");
-				t.assert(err == nil && data != nil, "read authenticated tree: " + err);
-				if(data != nil)
-					t.assert(strstr(string data, "root " + root) >= 0, "authenticated config");
+				t.assert(err != nil, "no ACL denies config");
+				afd := sys->create(root + "/acl", Sys->OWRITE, 8r600);
+				if(afd != nil){
+					sys->fprint(afd, "test cal r\n");
+					afd = nil;
+				}
+				t.assert(ctl("reload") == 1, "reload acl");
 				(data, err) = readpath("/mnt/cala-net/calendars/local/cal/acl1.ics");
 				t.assert(err == nil && data != nil, "acl read allowed: " + err);
+				(data, err) = readpath("/mnt/cala-net/config");
+				t.assert(err != nil, "config is local-only");
 				(data, err) = readpath("/mnt/cala-net/calendars/local/other/acl1.ics");
 				t.assert(err != nil, "acl read denied");
 				(data, err) = readpath("/mnt/cala-net/calendar/index");

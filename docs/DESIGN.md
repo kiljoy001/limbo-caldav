@@ -408,14 +408,14 @@ collection in the ACL).  Reads of another user's collection are
 **Per-user ACLs.**  An authenticated listener connection is served
 under its certificate id.  `store/acl` holds lines
 `<user> <collection> <r|rw>`; `*` matches every user or collection.  If
-the file is absent, an authenticated user is trusted with full access
-(the previous behaviour); once it exists, a user with no matching line
-has none.  The local mount (`user == ""`) is always `rw`.  `caldev`
-filters directory listings, walk, raw object/etag/meta/lock reads,
-creates, writes and removes, and the task object tree; `calendar/`,
-`calendar.status` and the JSON views require `r` on every displayed
-collection, so a restricted user uses the raw tree rather than a
-partially filtered tile.  `ctl` is writable only by the local mount.
+the file is absent, an authenticated user has no access; only the local
+mount (`user == ""`) is trusted.  The local mount is always `rw`.
+`caldev` filters directory listings, walk, raw object/etag/meta/lock
+reads, creates, writes and removes, and the task object tree;
+`calendar/`, `calendar.status` and the JSON views require `r` on every
+displayed collection, so a restricted user uses the raw tree rather
+than a partially filtered tile.  `config` and `status` are local-only;
+`ctl` is writable only by the local mount.
 `setid` stays 0: the store files are single-owner, so switching the
 process identity would lose file access; the ACLs are enforced at the
 9P boundary, and per-user file ownership is future work.
@@ -1897,10 +1897,9 @@ at `/mnt/calnet`, reads `config` through it, writes `net1.ics` through
 it and reads the object through the local mount.  `styxauth_test`
 makes a signer key with `createsignerkey`, authenticates a client and
 checks that a client without a key is refused.  `caldevauth_test`
-starts `caldev` with an ACL granting its certificate id read-only access
-to one collection and an unreadable second collection, sets the key
-and a `tcp!*!15646` listener, then authenticates and mounts it; reads
-of the granted collection work, the other collection and the Wada views
+starts `caldev` with no ACL first and checks its certificate id is
+refused, then writes a read-only grant for one collection and reloads:
+the granted collection reads, the second collection and the Wada views
 are refused, create and ctl are refused, and the local mount still
 writes.  The sync harness also starts factotum,
 adds a `service=caldav` password key, includes a link with no

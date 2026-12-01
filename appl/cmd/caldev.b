@@ -952,7 +952,7 @@ loadacl()
 
 aclperm(user, coll: string): string
 {
-	if(user == "" || user == "local" || !aclset)
+	if(user == "" || user == "local")
 		return "rw";
 	best := "";
 	for(l := acl; l != nil; l = tl l){
@@ -1010,6 +1010,8 @@ readable(user: string, path: big): int
 	Qindex or Qcalstatus or Qdayfile or Qdayjson or Qrangefile or
 	Qtaskindex or Qtaskdate =>
 		return allread(user);
+	Qconfig or Qstatus =>
+		return user == "" || user == "local";
 	}
 	return 1;
 }
