@@ -11,7 +11,7 @@ include "daytime.m";
 
 include "tls.m";
 	tlsmod: TLS;
-	ServerConfig: import tlsmod;
+	ServerConfig, Conn: import tlsmod;
 
 include "httpd.m";
 
@@ -490,7 +490,21 @@ tlsconf(certfile, keyfile, alpn: string): (ref Tlsconf, string)
 	for(l := al; l != nil; l = tl l)
 		if(hd l != "http/1.1")
 			return (nil, "tls: unsupported ALPN " + hd l);
-	return (ref Tlsconf(certfile, keyfile, al, nil, nil), nil);
+	return (ref Tlsconf(certfile, keyfile, al, nil, nil, 0), nil);
+}
+
+tlsinit(): string
+{
+	if(tlsmod != nil)
+		return nil;
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	if(sys == nil)
+		return "tls: no Sys";
+	tlsmod = load TLS TLS->PATH;
+	if(tlsmod == nil)
+		return "tls: " + sys->sprint("%r");
+	return tlsmod->init();
 }
 
 tlsload(certfile, keyfile, alpn: string): (ref Tlsconf, string)
@@ -500,13 +514,8 @@ tlsload(certfile, keyfile, alpn: string): (ref Tlsconf, string)
 		return (nil, e);
 	if(sys == nil)
 		sys = load Sys Sys->PATH;
-	if(tlsmod == nil){
-		tlsmod = load TLS TLS->PATH;
-		if(tlsmod == nil)
-			return (nil, "tls: " + sys->sprint("%r"));
-		if((e = tlsmod->init()) != nil)
-			return (nil, e);
-	}
+	if((e = tlsinit()) != nil)
+		return (nil, e);
 	(certpem, ce) := readpem(certfile);
 	if(ce != nil)
 		return (nil, "tls: certificate: " + ce);
@@ -571,11 +580,30 @@ appendbytes(a, b: array of byte): array of byte
 	return n;
 }
 
-writeall(fd: ref Sys->FD, b: array of byte): int
+Io: adt {
+	rfd, wfd:	ref Sys->FD;
+	conn:		ref TLS->Conn;	# nil: the fds above
+};
+
+ioread(io: ref Io, buf: array of byte, n: int): int
+{
+	if(io.conn != nil)
+		return io.conn.read(buf, n);
+	return sys->read(io.rfd, buf, n);
+}
+
+iowrite(io: ref Io, buf: array of byte, n: int): int
+{
+	if(io.conn != nil)
+		return io.conn.write(buf, n);
+	return sys->write(io.wfd, buf, n);
+}
+
+writeall(io: ref Io, b: array of byte): int
 {
 	n := 0;
 	while(n < len b){
-		m := sys->write(fd, b[n:], len b - n);
+		m := iowrite(io, b[n:], len b - n);
 		if(m <= 0)
 			return -1;
 		n += m;
@@ -596,6 +624,13 @@ serveconn(rfd, wfd: ref Sys->FD,
 	  serve: ref fn(r: ref Request): ref Response,
 	  l: ref Limits): string
 {
+	return serveio(ref Io(rfd, wfd, nil), serve, l);
+}
+
+serveio(io: ref Io,
+	serve: ref fn(r: ref Request): ref Response,
+	l: ref Limits): string
+{
 	if(sys == nil)
 		sys = load Sys Sys->PATH;
 	maxreq := 100;
@@ -608,7 +643,7 @@ serveconn(rfd, wfd: ref Sys->FD,
 		if(err != nil){
 			if(strstr(err, "incomplete") == 0){
 				tmp := array[8192] of byte;
-				n := sys->read(rfd, tmp, len tmp);
+				n := ioread(io, tmp, len tmp);
 				if(n < 0)
 					return sys->sprint("%r");
 				if(n == 0){
@@ -620,14 +655,14 @@ serveconn(rfd, wfd: ref Sys->FD,
 				continue;
 			}
 			r := ref Response(400, "", nil, array of byte "bad request\n");
-			writeall(wfd, renderat(r, 0, nowsec()));
+			writeall(io, renderat(r, 0, nowsec()));
 			return err;
 		}
 		resp := serve(req);
 		if(resp == nil)
 			resp = ref Response(500, "", nil, array of byte "server error\n");
 		ka := keepalive(req.version, hdrval(req, "Connection"), used+1, maxreq);
-		if(writeall(wfd, renderat(resp, ka, nowsec())) < 0)
+		if(writeall(io, renderat(resp, ka, nowsec())) < 0)
 			return sys->sprint("%r");
 		used++;
 		if(consumed >= len buf)
@@ -671,4 +706,130 @@ servewrap(rfd, wfd: ref Sys->FD,
 	  l: ref Limits)
 {
 	serveconn(rfd, wfd, servefn, l);
+}
+
+#
+# TLS listener: the accepted fd is wrapped by Tls->server before any
+# HTTP byte is read.  Each connection is its own process group so the
+# handshake watchdog can end exactly that connection.
+#
+
+Handshakesecs: con 10;
+
+Gate: adt {
+	done:	int;
+};
+
+servetls(addr: string, conf: ref Tlsconf,
+	 servefn: ref fn(r: ref Request): ref Response,
+	 l: ref Limits): string
+{
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	if((e := tlsinit()) != nil)
+		return e;
+	if(conf == nil || conf.certs == nil || len conf.key != 32)
+		return "tls: server configuration is not loaded";
+	(ok, ac) := sys->announce(addr);
+	if(ok < 0)
+		return sys->sprint("%r");
+	return accepttls(ac, conf, servefn, l);
+}
+
+accepttls(ac: Sys->Connection, conf: ref Tlsconf,
+	  servefn: ref fn(r: ref Request): ref Response,
+	  l: ref Limits): string
+{
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	if((e := tlsinit()) != nil)
+		return e;
+	if(conf == nil || conf.certs == nil || len conf.key != 32)
+		return "tls: server configuration is not loaded";
+	spawn tlsaccept(ac, conf, servefn, l);
+	return nil;
+}
+
+tlsaccept(ac: Sys->Connection, conf: ref Tlsconf,
+	  servefn: ref fn(r: ref Request): ref Response,
+	  l: ref Limits)
+{
+	for(;;){
+		(ok, nc) := sys->listen(ac);
+		if(ok < 0)
+			return;
+		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
+		if(fd != nil)
+			spawn tlshandle(fd, conf, servefn, l);
+	}
+}
+
+tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
+	  servefn: ref fn(r: ref Request): ref Response,
+	  l: ref Limits)
+{
+	secs := conf.handshake;
+	if(secs <= 0)
+		secs = Handshakesecs;
+	sc := ref ServerConfig(conf.certs, conf.key, conf.alpn,
+		0, nil, nil, nil, 0, nil);
+	pid := sys->pctl(Sys->NEWPGRP, nil);
+	if(pid < 0){
+		# no group to end: the handshake still has maxhello, not time
+		(conn, nil) := tlsmod->server(fd, sc);
+		if(conn != nil)
+			tlsserve(conn, servefn, l);
+		return;
+	}
+	res := chan[1] of (ref TLS->Conn, string);
+	spawn tlshello(fd, sc, res);
+	g := ref Gate(0);
+	tm := chan[1] of int;
+	spawn tlssleep(tm, secs, g);
+	alt {
+	(conn, nil) := <-res =>
+		g.done = 1;
+		if(conn != nil)
+			tlsserve(conn, servefn, l);
+	<-tm =>
+		killgrp(pid);
+	}
+}
+
+tlshello(fd: ref Sys->FD, sc: ref ServerConfig,
+	 res: chan of (ref TLS->Conn, string))
+{
+	(conn, e) := tlsmod->server(fd, sc);
+	res <-= (conn, e);
+}
+
+tlssleep(tm: chan of int, secs: int, g: ref Gate)
+{
+	for(i := 0; i < secs * 10; i++){
+		sys->sleep(100);
+		if(g.done)
+			return;
+	}
+	tm <-= 1;
+}
+
+tlsserve(conn: ref TLS->Conn,
+	 servefn: ref fn(r: ref Request): ref Response,
+	 l: ref Limits)
+{
+	if(conn.alpn != nil && conn.alpn != "http/1.1"){
+		conn.close();
+		return;
+	}
+	serveio(ref Io(nil, nil, conn), servefn, l);
+	conn.close();
+}
+
+killgrp(pid: int)
+{
+	fd := sys->open("/prog/" + string pid + "/ctl", Sys->OWRITE);
+	if(fd == nil)
+		fd = sys->open("#p/" + string pid + "/ctl", Sys->OWRITE);
+	if(fd != nil)
+		sys->fprint(fd, "killgrp");
 }

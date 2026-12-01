@@ -28,6 +28,7 @@ Httpd: module
 		alpn:		list of string;	# only http/1.1 is served
 		certs:		list of array of byte;	# DER chain, leaf first
 		key:		array of byte;		# the leaf's P-256 scalar
+		handshake:	int;			# seconds, 0 is 10
 	};
 
 	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
@@ -46,4 +47,10 @@ Httpd: module
 			   l: ref Limits): string;
 	serve:	fn(addr: string, serve: ref fn(r: ref Request): ref Response,
 		   l: ref Limits): string;
+	servetls: fn(addr: string, conf: ref Tlsconf,
+		     serve: ref fn(r: ref Request): ref Response,
+		     l: ref Limits): string;
+	accepttls: fn(ac: Sys->Connection, conf: ref Tlsconf,
+		      serve: ref fn(r: ref Request): ref Response,
+		      l: ref Limits): string;
 };

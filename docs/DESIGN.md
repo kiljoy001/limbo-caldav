@@ -765,38 +765,41 @@ ALPN; a client that offered none is served HTTP/1.1 (RFC 7301 allows no
 protocol to be selected).  A client that offered ALPN but got no
 overlap is closed.
 
-The handshake has a watchdog (default 10 s): the accept loop starts a
-timer process that closes the fd if `Tls->server` has not returned; the
-blocked read then fails and the connection is dropped.  `maxhello`
-stays at the module's 16384 default; the HTTP limits of §5.2 apply only
-after the handshake.
+The handshake has a watchdog (default 10 s, `Tlsconf.handshake`): each
+connection runs in its own process group, the accept loop starts a
+timer beside `Tls->server`, and on expiry `killgrp` ends the group and
+so closes the fd; a completed handshake sets the gate and the timer
+returns.  `maxhello` stays at the module's 16384 default; the HTTP
+limits of §5.2 apply only after the handshake.
 
 `ctl tls reload` reads the pair into a new `ServerConfig` and calls
 `checkserver`; only a valid pair replaces the live one, and only new
 accepts see it.  A running connection keeps its keys.
 
-`serveconn` takes `ref Sys->FD` today.  The TLS layer needs the same
-loop over `Tls->Conn.read`/`write`, so the next slice adds a small
-`Stream` adt (read/write references) and makes `serveconn` the fd
-wrapper, leaving the parser, limits and renderer unchanged.  That
-adapter, the accept loop and the watchdog are design only; nothing here
-listens.  The configuration and the loading are implemented now:
-`Httpd.alpnparse`, `alpnselect` and `tlsconf` check the ALPN policy and
-the file names without touching a file; `Httpd.tlsload` reads the two
-files, takes the `CERTIFICATE` blocks in order and the
-`PRIVATE KEY`/`EC PRIVATE KEY` block, runs `Tls->p256key` and
-`Tls->checkserver`, and returns the material in `Tlsconf`.  Missing
-files, a file without the block, a non-P-256 key and a key that is not
-the chain's are errors.  Tests are in `t/httpd_test.b`; the P-256
-fixtures come from `tools/make_test_certs.sh` and live under
-`.scratch/pem`, never in the tree.
+`serveconn` is now the fd wrapper over `serveio`, which reads and
+writes through an internal `Io` (two fds or a `Tls->Conn`), so the
+parser, limits and renderer are shared.  `accepttls`/`servetls`
+announce, accept and hand each accepted fd to `Tls->server` before any
+HTTP byte; a connection then runs `serveio` over the `Conn` and sends
+close_notify.  These are implemented and tested on loopback; no
+production entry point calls `servetls` yet.  The configuration and the
+loading are implemented now: `Httpd.alpnparse`, `alpnselect` and
+`tlsconf` check the ALPN policy and the file names without touching a
+file; `Httpd.tlsload` reads the two files, takes the `CERTIFICATE`
+blocks in order and the `PRIVATE KEY`/`EC PRIVATE KEY` block, runs
+`Tls->p256key` and `Tls->checkserver`, and returns the material in
+`Tlsconf`.  Missing files, a file without the block, a non-P-256 key
+and a key that is not the chain's are errors.  Tests are in
+`t/httpd_test.b`; the P-256 fixtures come from
+`tools/make_test_certs.sh` and live under `.scratch/pem`, never in the
+tree.
 
 **Lifecycle and tests.**  `calsrv` gains the listener and request loop;
-the existing module tests stay socket-free.  A later `t/httpd_test.b`
-will open a loopback socket only inside the test harness, exercise
-request limits, Basic + `store/acl`, and TLS with the test CA already
-used by the client tests; nothing listens in production until that
-code exists.
+the existing module tests stay socket-free.  `t/httpd_test.b` opens
+loopback sockets only inside the test: a TLS request is served end to
+end with a client that does not verify (test only), and a peer that
+sends no ClientHello is ended by the watchdog.  Nothing listens in
+production until a `calsrv` entry point calls `servetls`.
 
 ---
 
@@ -1313,6 +1316,10 @@ and `tlsconf` refuses a missing name, a bad list or any protocol other
 than `http/1.1` without opening a file.  `tlsload` adds the file read
 (1 MiB cap), `pemblocks`, `p256key` and `checkserver`; it creates no
 socket.  The §5.5 TLS design says how `Tls->server` will use the result.
+The accept side is also here: `servetls` announces, `accepttls` runs the
+accept loop on an existing announcement, and each accepted fd goes to
+`Tls->server` in its own process group under the handshake watchdog;
+`serveio` then runs the HTTP loop over the `Tls->Conn`.
 
 ### 8.5 `webdav.m`
 
@@ -2222,7 +2229,10 @@ file name, an empty list or `h2`.  `tlsload` is checked with P-256
 fixtures made by `tools/make_test_certs.sh` under `.scratch/pem` and
 copied into the build root only for the run: a two-certificate chain
 and its leaf key load, and a missing file, a file without the block, an
-RSA key or another pair's key fail.  `serveconn` is exercised over two
+RSA key or another pair's key fail.  Loopback sockets open only here: a
+TLS request is served end to end with the client not verifying (test
+only), and a peer that sends no ClientHello is closed by the
+one-second watchdog.  `serveconn` is exercised over two
 in-process pipes: a first request is answered keep-alive, a second with
 `Connection: close` ends the loop.
 

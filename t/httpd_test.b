@@ -16,6 +16,10 @@ include "httpd.m";
 	Request, Response, Header, Limits: import httpd;
 	Tlsconf: import httpd;
 
+include "tls.m";
+	tlsclient: TLS;
+	Conn, Config: import tlsclient;
+
 HttpdTest: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
 };
@@ -77,11 +81,75 @@ readresp(fd: ref Sys->FD): string
 	return string buf[0:n];
 }
 
+readconn(c: ref Conn): string
+{
+	buf := array[8192] of byte;
+	n := 0;
+	cl := -1;
+	hdr := -1;
+	for(;;){
+		m := c.read(buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		s := string buf[0:n];
+		if(hdr < 0)
+			hdr = strstr(s, "\r\n\r\n");
+		if(hdr >= 0 && cl < 0){
+			i := strstr(s, "Content-Length: ");
+			if(i >= 0){
+				j := i + len "Content-Length: ";
+				cl = 0;
+				while(j < len s && s[j] >= '0' && s[j] <= '9'){
+					cl = cl*10 + int (s[j] - '0');
+					j++;
+				}
+			}
+		}
+		if(hdr >= 0 && cl >= 0 && n >= hdr+4+cl)
+			break;
+	}
+	return string buf[0:n];
+}
+
+netaddr(dir: string): string
+{
+	fd := sys->open(dir + "/local", Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	buf := array[128] of byte;
+	n := sys->read(fd, buf, len buf);
+	if(n <= 0)
+		return nil;
+	s := string buf[0:n];
+	i := 0;
+	while(i < len s && s[i] != '\n' && s[i] != '\r' && s[i] != ' ')
+		i++;
+	return s[0:i];
+}
+
+readfd(fd: ref Sys->FD, c: chan of int)
+{
+	buf := array[64] of byte;
+	c <-= sys->read(fd, buf, len buf);
+}
+
+sleept(c: chan of int, secs: int)
+{
+	sys->sleep(secs * 1000);
+	c <-= 1;
+}
+
 init(nil: ref Draw->Context, nil: list of string)
 {
 	sys = load Sys Sys->PATH;
 	testing = load Testing Testing->PATH;
 	httpd = load Httpd Httpd->PATH;
+	tlsclient = load TLS TLS->PATH;
+	if(tlsclient == nil)
+		raise "fail:load:tls";
+	if((te := tlsclient->init()) != nil)
+		raise "fail:tls:" + te;
 	if(testing == nil || httpd == nil)
 		raise "fail:load";
 	testing->init();
@@ -269,6 +337,78 @@ init(nil: ref Draw->Context, nil: list of string)
 	c2s[1] = nil;
 	serr := <-done;
 	t.assert(serr == nil, "serve end: " + serr);
+
+	# TLS accept loop, loopback only inside the test.
+	(tc, e) = httpd->tlsload(pem+"chain.pem", pem+"leaf-key.pem", "http/1.1");
+	t.assert(tc != nil && e == nil, "tls accept config");
+	if(tc != nil){
+		(aok, ac) := sys->announce("tcp!127.0.0.1!0");
+		t.assert(aok >= 0, "tls announce");
+		if(aok >= 0){
+			t.assert(httpd->accepttls(ac, tc, serveok, nil) == nil,
+				"tls accept start");
+			laddr := netaddr(ac.dir);
+			t.assert(laddr != nil, "tls local address");
+			(cok, dc) := sys->dial("tcp!" + laddr, nil);
+			t.assert(cok >= 0, "tls dial");
+			if(cok >= 0){
+				dfd := sys->open(dc.dir + "/data", Sys->ORDWR);
+				t.assert(dfd != nil, "tls data fd");
+				if(dfd != nil){
+					ccfg := tlsclient->defaultconfig();
+					ccfg.servername = "limbo-test-leaf";
+					ccfg.insecure = 1;
+					conn: ref Conn;
+					(conn, e) = tlsclient->client(dfd, ccfg);
+					t.assert(conn != nil, "tls handshake: " + e);
+					if(conn != nil){
+						rq := "GET /tls HTTP/1.1\r\nHost: x\r\n" +
+							"Connection: close\r\n\r\n";
+						t.asserteq(conn.write(array of byte rq, len rq),
+							len rq, "tls write");
+						tr := readconn(conn);
+						t.assert(strstr(tr, "HTTP/1.1 200 OK\r\n") == 0,
+							"tls response");
+						t.assert(strstr(tr, "\r\n\r\nok") > 0,
+							"tls body");
+						conn.close();
+					}
+				}
+			}
+			sys->fprint(ac.cfd, "hangup");
+		}
+
+		# A connection that sends no ClientHello is ended by the
+		# handshake watchdog; the read returns at or before 5 s.
+		(wok, wac) := sys->announce("tcp!127.0.0.1!0");
+		t.assert(wok >= 0, "tls watchdog announce");
+		if(wok >= 0){
+			tc.handshake = 1;
+			t.assert(httpd->accepttls(wac, tc, serveok, nil) == nil,
+				"tls watchdog start");
+			(dok, wdc) := sys->dial("tcp!" + netaddr(wac.dir), nil);
+			t.assert(dok >= 0, "tls watchdog dial");
+			if(dok >= 0){
+				wfd := sys->open(wdc.dir + "/data", Sys->ORDWR);
+				t.assert(wfd != nil, "tls watchdog fd");
+				if(wfd != nil){
+					wdone := chan[1] of int;
+					spawn readfd(wfd, wdone);
+					wt := chan[1] of int;
+					spawn sleept(wt, 5);
+					alt {
+					rn := <-wdone =>
+						t.assert(rn <= 0,
+							"tls watchdog closed");
+					<-wt =>
+						t.assert(0,
+							"tls watchdog did not close");
+					}
+				}
+			}
+			sys->fprint(wac.cfd, "hangup");
+		}
+	}
 
 	finish(t);
 }
