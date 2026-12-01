@@ -142,7 +142,7 @@ uidof(href: string): string
 	u := s[i:];
 	if(hassuffix(u, ".ics"))
 		u = u[0:len u-4];
-	return u;
+	return caldev->decuid(u);
 }
 
 hrefof(s: ref Sync, uid: string): string
@@ -150,7 +150,7 @@ hrefof(s: ref Sync, uid: string): string
 	base := s.client.col.url;
 	if(!hassuffix(base, "/"))
 		base += "/";
-	return base + uid + ".ics";
+	return base + caldev->encuid(uid) + ".ics";
 }
 
 finditem(a: array of ref Item, href: string): ref Item

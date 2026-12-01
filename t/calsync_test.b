@@ -222,6 +222,37 @@ init(nil: ref Draw->Context, nil: list of string)
 	(gone, gerr) = client.get(sync_url + "both1.ics");
 	t.assert(gone == nil && gerr != nil && caldav->errclass(gerr) == caldav->Estorage, "both1 gone remotely");
 
+	# Non-simple UIDs round-trip: the remote href is percent-encoded and
+	# decoded back to the local UID.
+	eb := array[2] of byte;
+	eb[0] = byte 16rC3;
+	eb[1] = byte 16rA9;
+	localodd := "a b%" + string eb;
+	(oe, oerr) := caldev->write(st, "sync", localodd, event(localodd, "Odd local"));
+	oerr = oerr;
+	t.assert(serr == nil, "local odd write: " + serr);
+	(r, serr) = calsync->run(s);
+	t.assert(serr == nil, "odd push run: " + serr);
+	t.assert(r != nil && r.pushed == 1, "odd uid pushed");
+	oddurl := sync_url + caldev->encuid(localodd) + ".ics";
+	(it, gerr) = client.get(oddurl);
+	t.assert(gerr == nil && it != nil, "odd uid on server: " + gerr);
+	if(it != nil)
+		t.assert(strstr(string it.data, "UID:" + localodd) >= 0, "odd uid bytes remote");
+
+	remoteodd := "r s%2" + string eb;
+	(pe2, perr2) := client.put(sync_url + caldev->encuid(remoteodd) + ".ics",
+		event(remoteodd, "Odd remote"), "*");
+	t.assert(perr2 == nil, "remote odd put: " + perr2);
+	(r, serr) = calsync->run(s);
+	t.assert(serr == nil, "odd pull run: " + serr);
+	(loe, loerr) := caldev->lookup(st, "sync", remoteodd);
+	t.assert(loe != nil && loerr == nil, "odd remote uid mapped local");
+
+	(r, serr) = calsync->run(s);
+	t.assert(serr == nil, "odd quiet run: " + serr);
+	t.assert(r != nil && r.pushed == 0 && r.pulled == 0, "odd state round-trips");
+
 	# State is kept: a new link starts from the saved token.
 	tok := "";
 	if(r != nil)

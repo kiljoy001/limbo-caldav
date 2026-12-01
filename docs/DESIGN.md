@@ -1394,6 +1394,12 @@ Calsync: module
 `run` pulls first: `Caldav.sync` gives the remote changes, their
 bodies come from one `calendar-multiget`, and only then are they
 written locally, so a transport failure leaves the token unchanged.
+Remote hrefs are URL paths, so the UID is percent-encoded there
+(`a%20b%25%C3%A9.ics`) and decoded to the raw local UID
+(`a b%é`); the same encoding builds the href for a push, get or
+delete.  A UID containing `/` cannot be one CalDAV path segment:
+Radicale answers 403 to `%2F`, so such an object stays local and is
+reported rather than silently half-synced.
 Then local log records after `cursor` are pushed with `If-Match` (or
 `If-None-Match: *` for a new object), and local deletes with
 `If-Match`.  A conflict (412, or a local object that changed while the
