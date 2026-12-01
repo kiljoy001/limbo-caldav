@@ -22,6 +22,9 @@ include "calsrv.m";
 
 	httpd: Httpd;
 
+include "authhttp.m";
+	authhttp: Authhttp;
+
 strstr(s, sub: string): int
 {
 	for(i := 0; i+len sub <= len s; i++)
@@ -951,6 +954,23 @@ front(srv: ref Server, acl: ref Acl,
       verify: ref fn(user, pass: string): int): ref Front
 {
 	return ref Front(srv, acl, verify);
+}
+
+authcheck(user, pass: string): int
+{
+	if(authhttp == nil)
+		return 0;
+	r := authhttp->check(user, pass);
+	return r.err == nil && r.user == user;
+}
+
+frontauth(srv: ref Server, acl: ref Acl,
+	  authsrvaddr: string): ref Front
+{
+	authhttp = load Authhttp Authhttp->PATH;
+	if(authhttp == nil || authhttp->init(authsrvaddr) != nil)
+		return ref Front(srv, acl, nil);
+	return ref Front(srv, acl, authcheck);
 }
 
 reqhdr(r: ref Httpd->Request, name: string): string

@@ -1374,9 +1374,10 @@ removes every object and its metadata.  The request body is read only
 for the report kind, displayname, sync token, component filter, time
 range, expand and PROPPATCH properties; an HTTP front end is still
 absent.  The front end is `Calsrv.Front`: it decodes Basic, calls the
-injected `verify(user,password)` (the authsrv stub in tests), applies
-`bind`, rewrites `/calendars/<user>/...` to the local store path, calls
-the method and converts the Response to an Httpd Response.  `basicuser`,
+injected `verify(user,password)` (a stub in tests, `authhttp->check` in
+`frontauth`), applies `bind`, rewrites `/calendars/<user>/...` to the
+local store path, calls the method and converts the Response to an
+Httpd Response.  `basicuser`,
 `loadacl` and `bind` are the pure auth-binding helpers.  Request limits,
 connection reuse and TLS are in §5.5; the front end is exercised through
 in-process pipes, with no listener.
@@ -1510,6 +1511,12 @@ user; it never reads keyfs.  The Basic credential is used for the call
 and not persisted or logged; the verified
 `(user, hash(Authorization))` cache lives here.  A missing authsrv or a
 denied check is an error; there is no fallback.
+
+Implemented: `check` opens `<addr>/userpasswd` ORDWR, writes
+`user\npassword\n`, reads `ok`, `deny` or `throttled`, and returns the
+user on `ok`; `authorize` decodes Basic first.  `Calsrv.frontauth`
+wires `authhttp->check` into a Front, while tests can still pass a stub
+`verify`.  The 10-minute `(user, hash)` cache is not in this slice.
 
 ### 8.10 `styxauth.m`
 
@@ -2118,6 +2125,10 @@ ends the loop.
 missing/bad password is 401 with the Basic challenge, ann PUT/GET/
 PROPFIND/REPORT/DELETE succeed, bob gets 403 on PUT and 200 on GET, and
 an ungranted collection is 403.  `verify` is the authsrv stub.
+
+`t/authhttp_test.b` binds `#s` over a temporary directory, serves a
+file2chan `userpasswd` (`user\npassword\n` -> `ok`/`deny`), and checks
+Basic authorize/check plus `Calsrv.frontauth` calling it.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd

@@ -54,4 +54,6 @@ Calsrv: module
 	};
 	front:	fn(srv: ref Server, acl: ref Acl,
 		   verify: ref fn(user, pass: string): int): ref Front;
+	frontauth:	fn(srv: ref Server, acl: ref Acl,
+			   authsrvaddr: string): ref Front;
 };
