@@ -416,7 +416,7 @@ autherr(resp: ref Response): string
 	return "auth: " + string resp.statuscode + " " + resp.status;
 }
 
-hexdigest(s: string): string
+md5hex(s: string): string
 {
 	if(keyring == nil)
 		return "";
@@ -427,6 +427,42 @@ hexdigest(s: string): string
 	for(i := 0; i < len d; i++)
 		out += h[(int d[i] >> 4) & 15:][0:1] + h[int d[i] & 15:][0:1];
 	return out;
+}
+
+sha256hex(s: string): string
+{
+	if(keyring == nil)
+		return "";
+	d := array[Keyring->SHA256dlen] of byte;
+	keyring->sha256(array of byte s, len s, d, nil);
+	h := "0123456789abcdef";
+	out := "";
+	for(i := 0; i < len d; i++)
+		out += h[(int d[i] >> 4) & 15:][0:1] + h[int d[i] & 15:][0:1];
+	return out;
+}
+
+dhex(alg, s: string): string
+{
+	if(alg == "SHA-256")
+		return sha256hex(s);
+	return md5hex(s);
+}
+
+qopcontains(qop, name: string): int
+{
+	i := 0;
+	while(i < len qop){
+		while(i < len qop && (qop[i] == ' ' || qop[i] == ',' || qop[i] == '\t'))
+			i++;
+		j := i;
+		while(j < len qop && qop[j] != ',')
+			j++;
+		if(dtrim(qop[i:j]) == name)
+			return 1;
+		i = j;
+	}
+	return 0;
 }
 
 dtrim(s: string): string
@@ -487,7 +523,7 @@ urlpath(url: string): string
 	return url[j:];
 }
 
-digestauth(chal, method, url, user, pass: string): string
+digestauth(chal, method, url, user, pass: string, body: array of byte): string
 {
 	if(len chal > 7 && chal[0:7] == "Digest ")
 		chal = chal[7:];
@@ -496,30 +532,45 @@ digestauth(chal, method, url, user, pass: string): string
 	if(nonce == nil || realm == nil)
 		return nil;
 	alg := digestparam(chal, "algorithm");
-	if(alg != nil && alg != "MD5")
+	if(alg == nil || alg == "")
+		alg = "MD5";
+	if(alg != "MD5" && alg != "SHA-256")
 		return nil;
 	qop := digestparam(chal, "qop");
-	if(qop != nil && strstr(qop, "auth") < 0)
-		return nil;
+	qchoice := "";
+	if(qop != nil && qop != ""){
+		if(qopcontains(qop, "auth"))
+			qchoice = "auth";
+		else if(qopcontains(qop, "auth-int"))
+			qchoice = "auth-int";
+		else
+			return nil;
+	}
 	uri := urlpath(url);
-	ha1 := hexdigest(user + ":" + realm + ":" + pass);
-	ha2 := hexdigest(method + ":" + uri);
-	cnonce := hexdigest(string sys->millisec() + ":" + string sys->pctl(0, nil));
+	ha1 := dhex(alg, user + ":" + realm + ":" + pass);
+	bs := "";
+	if(body != nil)
+		bs = string body;
+	ha2 := dhex(alg, method + ":" + uri);
+	if(qchoice == "auth-int")
+		ha2 = dhex(alg, method + ":" + uri + ":" + dhex(alg, bs));
+	cnonce := md5hex(string sys->millisec() + ":" + string sys->pctl(0, nil));
 	nc := "00000001";
 	resp := "";
-	if(qop != nil && qop != "")
-		resp = hexdigest(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+	if(qchoice != "")
+		resp = dhex(alg, ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":" +
+			qchoice + ":" + ha2);
 	else
-		resp = hexdigest(ha1 + ":" + nonce + ":" + ha2);
+		resp = dhex(alg, ha1 + ":" + nonce + ":" + ha2);
 	out := "Digest username=\"" + user + "\", realm=\"" + realm +
 		"\", nonce=\"" + nonce + "\", uri=\"" + uri +
 		"\", response=\"" + resp + "\"";
-	if(qop != nil && qop != "")
-		out += ", qop=auth, nc=" + nc + ", cnonce=\"" + cnonce + "\"";
+	if(qchoice != "")
+		out += ", qop=" + qchoice + ", nc=" + nc + ", cnonce=\"" + cnonce + "\"";
 	opaque := digestparam(chal, "opaque");
 	if(opaque != nil)
 		out += ", opaque=\"" + opaque + "\"";
-	out += ", algorithm=MD5";
+	out += ", algorithm=" + alg;
 	return out;
 }
 
@@ -538,7 +589,7 @@ call(c: ref Client, method, url: string, hdrs: list of Header,
 	if(resp.statuscode == 401 && c.cred != nil){
 		wa := resp.hdrval("WWW-Authenticate");
 		if(wa != nil && strstr(wa, "Digest ") == 0){
-			da := digestauth(wa, method, url, c.cred.user, c.cred.pass);
+			da := digestauth(wa, method, url, c.cred.user, c.cred.pass, body);
 			if(da != nil){
 				h2 := Header("Authorization", da) :: hdrs;
 				(resp2, err2) := webclient->requestbounded(method, url, h2,

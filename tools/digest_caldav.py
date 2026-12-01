@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Minimal CalDAV-ish Digest challenge for the client tests.
 
-Radicale 3.9 has no HTTP Digest backend, so this small server supplies a
-Digest challenge and returns the two PROPFIND properties discover()
-needs.  It is only a test fixture; it is not a CalDAV server.
+Radicale has no HTTP Digest backend, so this fixture supplies a Digest
+challenge and returns the two PROPFIND properties discover() needs.  It
+is not a CalDAV server.
+
+Usage: digest_caldav.py port user pass mode
+mode: md5 (qop auth), sha256 (SHA-256, qop auth), authint (SHA-256,
+qop auth-int).
 """
 import hashlib
 import http.server
@@ -12,12 +16,24 @@ import sys
 PORT = int(sys.argv[1])
 USER = sys.argv[2]
 PASS = sys.argv[3]
+MODE = sys.argv[4] if len(sys.argv) > 4 else "md5"
 REALM = "limbo"
 NONCE = "0123456789abcdef0123456789abcdef"
 
+if MODE == "authint":
+    ALG = "SHA-256"
+    QOP = "auth-int"
+elif MODE == "sha256":
+    ALG = "SHA-256"
+    QOP = "auth"
+else:
+    ALG = "MD5"
+    QOP = "auth"
 
-def md5(s):
-    return hashlib.md5(s.encode("utf-8")).hexdigest()
+
+def h(data):
+    name = "sha256" if ALG == "SHA-256" else "md5"
+    return hashlib.new(name, data.encode("utf-8")).hexdigest()
 
 
 def params(value):
@@ -59,52 +75,55 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def challenge(self):
         self.send_response(401)
         self.send_header("WWW-Authenticate",
-                         'Digest realm="%s", nonce="%s", qop="auth", algorithm=MD5' % (REALM, NONCE))
+                         'Digest realm="%s", nonce="%s", qop="%s", algorithm=%s'
+                         % (REALM, NONCE, QOP, ALG))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def authorized(self):
-        h = self.headers.get("Authorization", "")
-        if not h.startswith("Digest "):
+    def authorized(self, body):
+        hdr = self.headers.get("Authorization", "")
+        if not hdr.startswith("Digest "):
             return False
-        p = params(h[len("Digest "):])
+        p = params(hdr[len("Digest "):])
         if p.get("username") != USER or p.get("realm") != REALM or p.get("nonce") != NONCE:
             return False
-        qop = p.get("qop")
+        if p.get("algorithm", "MD5") != ALG:
+            return False
         uri = p.get("uri")
-        ha1 = md5("%s:%s:%s" % (USER, REALM, PASS))
-        ha2 = md5("%s:%s" % (self.command, uri))
-        if qop == "auth":
-            want = md5("%s:%s:%s:%s:%s:%s" % (ha1, NONCE, p.get("nc", ""),
-                                             p.get("cnonce", ""), qop, ha2))
+        ha1 = h("%s:%s:%s" % (USER, REALM, PASS))
+        if p.get("qop") == "auth-int":
+            ha2 = h("%s:%s:%s" % (self.command, uri, h(body)))
         else:
-            want = md5("%s:%s:%s" % (ha1, NONCE, ha2))
+            ha2 = h("%s:%s" % (self.command, uri))
+        if p.get("qop"):
+            want = h("%s:%s:%s:%s:%s:%s" % (ha1, NONCE, p.get("nc", ""),
+                                           p.get("cnonce", ""), p.get("qop"), ha2))
+        else:
+            want = h("%s:%s:%s" % (ha1, NONCE, ha2))
         return want == p.get("response")
 
     def do_PROPFIND(self):
         n = int(self.headers.get("Content-Length", "0") or 0)
-        if n:
-            self.rfile.read(n)
-        if not self.authorized():
+        body = self.rfile.read(n).decode("utf-8", "replace") if n else ""
+        if not self.authorized(body):
             self.challenge()
             return
-        body = ('<?xml version="1.0" encoding="utf-8"?>'
-                '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
-                '<D:response><D:href>/ann/</D:href><D:propstat><D:prop>'
-                '<D:current-user-principal><D:href>/ann/</D:href></D:current-user-principal>'
-                '<C:calendar-home-set><D:href>/ann/</D:href></C:calendar-home-set>'
-                '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'
-                '</D:response></D:multistatus>').encode("utf-8")
+        out = ('<?xml version="1.0" encoding="utf-8"?>'
+               '<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+               '<D:response><D:href>/ann/</D:href><D:propstat><D:prop>'
+               '<D:current-user-principal><D:href>/ann/</D:href></D:current-user-principal>'
+               '<C:calendar-home-set><D:href>/ann/</D:href></C:calendar-home-set>'
+               '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'
+               '</D:response></D:multistatus>').encode("utf-8")
         self.send_response(207)
         self.send_header("Content-Type", "application/xml; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(out)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(out)
 
 
 class Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-server = Server(("127.0.0.1", PORT), Handler)
-server.serve_forever()
+Server(("127.0.0.1", PORT), Handler).serve_forever()

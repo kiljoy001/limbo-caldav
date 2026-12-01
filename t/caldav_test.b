@@ -37,16 +37,16 @@ hassuffix(s, suf: string): int
 }
 
 # key=value lines from the harness.
-readconf(path: string): (string, string, string, string, string, string, string, string, string, int)
+readconf(path: string): (string, string, string, string, string, string, string, string, string, string, string, int)
 {
 	fd := sys->open(path, Sys->OREAD);
 	if(fd == nil)
-		return ("", "", "", "", "", "", "", "", "", 0);
+		return ("", "", "", "", "", "", "", "", "", "", "", 0);
 	buf := array[4096] of byte;
 	n := sys->read(fd, buf, len buf);
 	if(n <= 0)
-		return ("", "", "", "", "", "", "", "", "", 0);
-	url, user, pass, user2, pass2, tls_url, digest_url, digest_user, digest_pass: string;
+		return ("", "", "", "", "", "", "", "", "", "", "", 0);
+	url, user, pass, user2, pass2, tls_url, digest_url, digest_sha_url, digest_ai_url, digest_user, digest_pass: string;
 	(nf, f) := sys->tokenize(string buf[0:n], "\n");
 	for(; f != nil; f = tl f){
 		line := hd f;
@@ -63,13 +63,30 @@ readconf(path: string): (string, string, string, string, string, string, string,
 		"pass2" => pass2 = val;
 		"tls_url" => tls_url = val;
 		"digest_url" => digest_url = val;
+		"digest_sha_url" => digest_sha_url = val;
+		"digest_ai_url" => digest_ai_url = val;
 		"digest_user" => digest_user = val;
 		"digest_pass" => digest_pass = val;
 		}
 	}
 	if(url == "" || user == "")
-		return ("", "", "", "", "", "", "", "", "", 0);
-	return (url, user, pass, user2, pass2, tls_url, digest_url, digest_user, digest_pass, 1);
+		return ("", "", "", "", "", "", "", "", "", "", "", 0);
+	return (url, user, pass, user2, pass2, tls_url, digest_url, digest_sha_url, digest_ai_url, digest_user, digest_pass, 1);
+}
+
+digestcheck(url, user, pass, label: string, t: ref T)
+{
+	dc: ref Client;
+	derr: string;
+	(dc, derr) = caldav->open(ref Collection("d", url, ""),
+		ref Cred(user, pass), 20000);
+	t.assert(dc != nil, label + " open: " + derr);
+	if(dc != nil){
+		home: string;
+		(home, derr) = dc.discover();
+		t.assert(derr == nil && strstr(home, "/ann/") >= 0,
+			label + " discover: " + derr);
+	}
 }
 
 findcal(infos: array of ref Info, url: string): ref Info
@@ -89,7 +106,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:load";
 	testing->init();
 
-	(url, user, pass, user2, pass2, tls_url, digest_url, digest_user, digest_pass, ok) := readconf(confpath);
+	(url, user, pass, user2, pass2, tls_url, digest_url, digest_sha_url, digest_ai_url, digest_user, digest_pass, ok) := readconf(confpath);
 	if(!ok){
 		sys->print("caldav: no %s; skipped (run tools/caldav_test.sh)\n", confpath);
 		return;
@@ -299,21 +316,14 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
-	# HTTP Digest against the local challenge fixture (Radicale has no
+	# HTTP Digest against the local challenge fixtures (Radicale has no
 	# Digest backend).
-	if(digest_url != ""){
-		dc: ref Client;
-		derr: string;
-		(dc, derr) = caldav->open(ref Collection("d", digest_url, ""),
-			ref Cred(digest_user, digest_pass), 20000);
-		t.assert(dc != nil, "digest open: " + derr);
-		if(dc != nil){
-			dhome: string;
-			(dhome, derr) = dc.discover();
-			t.assert(derr == nil && strstr(dhome, "/ann/") >= 0,
-				"digest discover: " + derr);
-		}
-	}
+	if(digest_url != "")
+		digestcheck(digest_url, digest_user, digest_pass, "md5 digest", t);
+	if(digest_sha_url != "")
+		digestcheck(digest_sha_url, digest_user, digest_pass, "sha256 digest", t);
+	if(digest_ai_url != "")
+		digestcheck(digest_ai_url, digest_user, digest_pass, "auth-int digest", t);
 
 	# Time-range filtering and C:expand (RFC 4791 9.9).
 	rangeitems: array of ref Item;

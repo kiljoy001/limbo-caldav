@@ -1235,8 +1235,9 @@ for create; anything else is `If-Match`; empty means no condition.
 `putexists` is the other direction, `If-Match: *`: replace only if the
 object exists, otherwise `Econflict`.  HTTP authentication is Basic by
 default; a 401 with a `Digest` challenge is retried once with an RFC
-7616 MD5 response (`qop=auth`, `algorithm=MD5`).  SHA-256 Digest is not
-implemented.
+7616 response using MD5 or SHA-256 and `qop` `auth` or `auth-int`
+(preferring `auth`), with `algorithm=` echoing the choice.  `-sess`
+variants are not implemented.
 `put` returns the ETag the server reports for the stored object.
 `delete` takes the same `If-Match` value.  `queryrange` adds `C:time-range` (UTC `YYYYMMDDTHHMMSSZ`) inside the
 component filter; with `expand` it also sends RFC 4791 9.9
@@ -1694,8 +1695,9 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
   `/lib/certs`; GET, PUT and DELETE all work.  Radicale 3.9 has no
   Digest backend (its backends are Basic htpasswd, remote-user and
   external services), so `tools/digest_caldav.py` is a local challenge
-  fixture: the client answers its Digest/MD5 challenge and completes
-  `discover`.  The fixture is not a CalDAV server.
+  fixture: the client answers MD5/auth, SHA-256/auth and
+  SHA-256/auth-int challenges and completes `discover`.  The fixture is
+  not a CalDAV server.
 - **Credentials:** HTTP uses a factotum key
   `proto=pass service=caldav server=<host> role=client`, read with
   `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`); the

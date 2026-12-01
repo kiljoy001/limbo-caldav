@@ -20,6 +20,8 @@ tmp=$(mktemp -d /tmp/opencode/caldav-test.XXXXXX)
 pid=
 tls_pid=
 digest_pid=
+digest_sha_pid=
+digest_ai_pid=
 clean=
 
 cleanup()
@@ -35,6 +37,14 @@ cleanup()
 	if [ -n "$digest_pid" ]; then
 		kill "$digest_pid" 2>/dev/null || true
 		wait "$digest_pid" 2>/dev/null || true
+	fi
+	if [ -n "$digest_sha_pid" ]; then
+		kill "$digest_sha_pid" 2>/dev/null || true
+		wait "$digest_sha_pid" 2>/dev/null || true
+	fi
+	if [ -n "$digest_ai_pid" ]; then
+		kill "$digest_ai_pid" 2>/dev/null || true
+		wait "$digest_ai_pid" 2>/dev/null || true
 	fi
 	if [ -n "$clean" ]; then
 		rm -rf "$tmp"
@@ -247,16 +257,26 @@ case $code in
 	;;
 esac
 
-# Radicale has no Digest backend; a local challenge fixture tests the
-# client's Digest path.
+# Radicale has no Digest backend; local challenge fixtures test the
+# client's Digest paths (MD5/auth, SHA-256/auth, SHA-256/auth-int).
 digest_port=${CALDAV_DIGEST_PORT:-52329}
-python3 "$repo/tools/digest_caldav.py" "$digest_port" "$user" "$pass" \
+digest_sha_port=${CALDAV_DIGEST_SHA_PORT:-52330}
+digest_ai_port=${CALDAV_DIGEST_AI_PORT:-52331}
+python3 "$repo/tools/digest_caldav.py" "$digest_port" "$user" "$pass" md5 \
 	> "$tmp/digest.log" 2>&1 &
 digest_pid=$!
+python3 "$repo/tools/digest_caldav.py" "$digest_sha_port" "$user" "$pass" sha256 \
+	> "$tmp/digest-sha.log" 2>&1 &
+digest_sha_pid=$!
+python3 "$repo/tools/digest_caldav.py" "$digest_ai_port" "$user" "$pass" authint \
+	> "$tmp/digest-authint.log" 2>&1 &
+digest_ai_pid=$!
 ready=0
 n=0
 while [ "$n" -lt 50 ]; do
-	if curl -s -o /dev/null "http://127.0.0.1:$digest_port/"; then
+	if curl -s -o /dev/null "http://127.0.0.1:$digest_port/" &&
+	   curl -s -o /dev/null "http://127.0.0.1:$digest_sha_port/" &&
+	   curl -s -o /dev/null "http://127.0.0.1:$digest_ai_port/"; then
 		ready=1
 		break
 	fi
@@ -264,7 +284,7 @@ while [ "$n" -lt 50 ]; do
 	sleep 0.1
 done
 if [ "$ready" -ne 1 ]; then
-	echo "caldav_test: digest fixture did not start" >&2
+	echo "caldav_test: digest fixtures did not start" >&2
 	tail -n 20 "$tmp/digest.log" >&2 || true
 	exit 1
 fi
@@ -277,6 +297,8 @@ user=$user
 pass=$pass
 tls_url=https://127.0.0.1:$tls_port/$user/tls/
 digest_url=http://127.0.0.1:$digest_port/$user/cal/
+digest_sha_url=http://127.0.0.1:$digest_sha_port/$user/cal/
+digest_ai_url=http://127.0.0.1:$digest_ai_port/$user/cal/
 digest_user=$user
 digest_pass=$pass
 user2=bob
