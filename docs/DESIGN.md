@@ -1164,30 +1164,46 @@ Webdav: module
 
 ### 8.6 `calsrv.m`
 
-CalDAV semantics over `Webdav` and `Caldev`.
+CalDAV semantics over `Caldev`.  The first slice is the object write
+path with no socket: `put`, `get` and `delete` take a path, return a
+`Response`, and the tests call them directly.  An HTTP front end and
+REPORT/PROPFIND follow.
 
 ```limbo
 Calsrv: module
 {
 	PATH: con "/dis/lib/calsrv.dis";
 
-	Server: adt {
-		store:	ref Caldev->Store;
-		base:	string;		# external URL, for hrefs
-		realm:	string;
+	Header: adt { name, value: string; };
+	Response: adt {
+		status:	int;
+		headers:	list of ref Header;
+		body:	array of byte;
 	};
 
-	open:		fn(storeroot, base, realm: string): (ref Server, string);
-	serve:		fn(s: self ref Server, r: ref Httpd->Request): ref Httpd->Response;
+	Server: adt {
+		store:	ref Caldev->Store;
+		base:	string;
 
-	# exposed for tests
-	propfind:	fn(s: self ref Server, user, path: string, depth: int): ref Httpd->Response;
-	report:		fn(s: self ref Server, user, path: string, body: array of byte): ref Httpd->Response;
-	put:		fn(s: self ref Server, user, path: string, body: array of byte,
-			   ifmatch, ifnonematch: string): ref Httpd->Response;
-	delete:		fn(s: self ref Server, user, path, ifmatch: string): ref Httpd->Response;
+		get:	fn(s: self ref Server, user, path: string): ref Response;
+		put:	fn(s: self ref Server, user, path: string, body: array of byte,
+			   ifmatch, ifnonematch: string): ref Response;
+		delete:	fn(s: self ref Server, user, path, ifmatch: string): ref Response;
+	};
+
+	open:	fn(root, base: string): (ref Server, string);
+	hdr:	fn(r: ref Response, name: string): string;
 }
 ```
+
+`/calendars/local/<collection>/<uid>.ics` is parsed; the UID is
+percent-decoded.  `get` returns 200 with `text/calendar` and `ETag`;
+`put` is 201 create / 204 replace with the new `ETag`, 412 for
+`If-None-Match: *` on an existing object, for `If-Match` mismatch, or
+for `If-Match: *` on a missing one, 409 for a UID/filename mismatch, 413
+for an oversize body, 400 for another store rejection.  `delete` is 204,
+412 on a stale `If-Match`, 404 when absent.  `hdr` compares names
+case-insensitively.  No socket is opened by this module.
 
 ### 8.7 `caldav.m` (client)
 
@@ -1904,6 +1920,11 @@ are refused, create and ctl are refused, and the local mount still
 writes.  The sync harness also starts factotum,
 adds a `service=caldav` password key, includes a link with no
 credentials and checks `ctl sync` resolves it.
+
+`t/calsrv_test.b` drives `calsrv` directly without a socket: create
+with `If-None-Match: *`, GET with ETag, replace with `If-Match`, stale
+and wildcard conditions, UID/file mismatch (409), bad paths, stale
+delete and a final 404.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
