@@ -799,6 +799,56 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(err != nil && strstr(err, "THISANDFUTURE") >= 0, "RANGE=THISANDFUTURE refused");
 	}
 
+	# Embedded VTIMEZONE overrides tzdata for its TZID.
+	vt := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\n"+
+		"TZID:Custom/Fixed\r\nBEGIN:STANDARD\r\n"+
+		"DTSTART:19700101T000000\r\nTZOFFSETFROM:+0530\r\n"+
+		"TZOFFSETTO:+0530\r\nTZNAME:CST\r\nEND:STANDARD\r\n"+
+		"END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:vt\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=Custom/Fixed:20260115T090000\r\n"+
+		"DTEND;TZID=Custom/Fixed:20260115T100000\r\n"+
+		"SUMMARY:Fixed zone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte vt);
+	t.assert(err == nil, "parse vtimezone fixed: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand vtimezone fixed: "+err);
+		t.asserteq(len inst, 1, "vtimezone fixed count");
+		if(len inst == 1){
+			t.asserteq(int inst[0].start, 1768447800, "vtimezone fixed start");
+			t.asserteq(int inst[0].end, 1768451400, "vtimezone fixed end");
+		}
+	}
+
+	# A VTIMEZONE with yearly DST rules, not in tzdata.
+	vtd := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\n"+
+		"TZID:Custom/Eastern\r\nBEGIN:STANDARD\r\n"+
+		"DTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n"+
+		"TZOFFSETTO:-0500\r\nTZNAME:EST\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n"+
+		"BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\n"+
+		"TZOFFSETFROM:-0500\r\nTZOFFSETTO:-0400\r\nTZNAME:EDT\r\n"+
+		"RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n"+
+		"END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:vtd\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=Custom/Eastern:20260307T090000\r\n"+
+		"DTEND;TZID=Custom/Eastern:20260307T100000\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Custom DST\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte vtd);
+	t.assert(err == nil, "parse vtimezone dst: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand vtimezone dst: "+err);
+		t.asserteq(len inst, 3, "vtimezone dst count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1772892000, "vtimezone dst pre");
+			t.asserteq(int inst[1].start, 1772974800, "vtimezone dst post");
+			t.asserteq(int inst[2].start, 1773061200, "vtimezone dst next");
+		}
+	}
+
 	finish(t);
 }
 

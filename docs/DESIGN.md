@@ -1593,6 +1593,15 @@ Floating times are displayed in the configured zone but never rewritten.
 
 ## 11. iCalendar core
 
+An embedded `VTIMEZONE` overrides tzdata for its `TZID`.  Each
+`STANDARD`/`DAYLIGHT` uses its `DTSTART` (wall time in
+`TZOFFSETFROM`), `TZOFFSETFROM`/`TZOFFSETTO`, `TZNAME`, optional yearly
+`RRULE` and `RDATE`; transitions are generated through the year after
+the query window and sorted.  A component with no usable transition is
+ignored, so an unknown TZID still falls back to tzdata and then errors.
+There is no POSIX tail for a custom zone; the last transition's offset
+persists.
+
 The RFC 5545 work is as specified in §8.1.  `BYHOUR`, `BYMINUTE` and
 `BYSECOND` expand the times within each selected day; `BYSETPOS` is
 applied after that time expansion, to the ordered instances of the

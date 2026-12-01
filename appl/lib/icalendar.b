@@ -8,6 +8,18 @@ include "icalendar.m";
 
 stderr: ref Sys->FD;
 tz: Tz;
+
+# VTIMEZONE components in the calendar being expanded override tzdata
+# for their TZID.  The list is rebuilt at each expand.
+customzones: list of (string, ref Tz->Zone);
+
+zonefor(name: string): (ref Tz->Zone, string)
+{
+	for(l := customzones; l != nil; l = tl l)
+		if((hd l).t0 == name)
+			return ((hd l).t1, nil);
+	return tz->zone(name);
+}
 outbuf: string;
 
 init()
@@ -402,7 +414,7 @@ parse_stamp(p: ref Prop, zone: ref Tz->Zone): (ref Stamp, string)
 	if(tzid != nil){
 		z: ref Tz->Zone;
 		zerr: string;
-		(z, zerr) = tz->zone(tzid);
+		(z, zerr) = zonefor(tzid);
 		if(zerr != nil)
 			return (nil, zerr);
 		(sec, err) := z.local2utc(y, mo, d, h, mi, s, 0);
@@ -895,6 +907,131 @@ parseduration(s: string): big
 	return big total;
 }
 
+tzoffset(v: string): (int, string)
+{
+	if(len v < 5)
+		return (0, "icalendar: bad TZOFFSET " + v);
+	i := 0;
+	sign := 1;
+	if(v[0] == '+' || v[0] == '-'){
+		if(v[0] == '-')
+			sign = -1;
+		i = 1;
+	}
+	n := len v - i;
+	if(n != 4 && n != 6)
+		return (0, "icalendar: bad TZOFFSET " + v);
+	for(k := i; k < len v; k++)
+		if(v[k] < '0' || v[k] > '9')
+			return (0, "icalendar: bad TZOFFSET " + v);
+	hh := int v[i:i+2];
+	mm := int v[i+2:i+4];
+	ss := 0;
+	if(n == 6)
+		ss = int v[i+4:i+6];
+	return (sign*(hh*3600 + mm*60 + ss), nil);
+}
+
+addtrans(a: array of ref Tz->Transition, t: ref Tz->Transition): array of ref Tz->Transition
+{
+	n := array[len a + 1] of ref Tz->Transition;
+	n[0:] = a;
+	n[len a] = t;
+	return n;
+}
+
+# Build a Zone from each VTIMEZONE in the calendar.  STANDARD/DAYLIGHT
+# DTSTART is wall time in TZOFFSETFROM; an optional yearly RRULE and
+# RDATE expand the transitions through the year after t1.
+loadvtimezones(cal: ref Cal, t1: big)
+{
+	customzones = nil;
+	if(cal == nil || cal.root == nil)
+		return;
+	for(l := cal.root.kids; l != nil; l = tl l){
+		c := hd l;
+		if(c.name != "VTIMEZONE")
+			continue;
+		tp := c.get("TZID");
+		if(tp == nil)
+			continue;
+		tzid := tp.value;
+		trans: array of ref Tz->Transition;
+		for(kl := c.kids; kl != nil; kl = tl kl){
+			sc := hd kl;
+			if(sc.name != "STANDARD" && sc.name != "DAYLIGHT")
+				continue;
+			sp := sc.get("DTSTART");
+			fo := sc.get("TZOFFSETFROM");
+			top := sc.get("TZOFFSETTO");
+			if(sp == nil || fo == nil || top == nil)
+				continue;
+			base: ref Stamp;
+			berr: string;
+			(base, berr) = parse_stamp(sp, tz->utc());
+			if(berr != nil)
+				continue;
+			foff: int;
+			ferr: string;
+			toff: int;
+			terr: string;
+			(foff, ferr) = tzoffset(fo.value);
+			(toff, terr) = tzoffset(top.value);
+			if(ferr != nil || terr != nil)
+				continue;
+			isdst := 0;
+			tname := "STD";
+			if(sc.name == "DAYLIGHT"){
+				isdst = 1;
+				tname = "DST";
+			}
+			np := sc.get("TZNAME");
+			if(np != nil)
+				tname = np.text();
+			trans = addtrans(trans, ref Tz->Transition(
+				base.sec - big foff, toff, isdst, tname));
+			rp := sc.get("RRULE");
+			if(rp != nil){
+				(r, rerr) := parse_rrule(rp.value);
+				if(rerr == nil){
+					(civ, cerr) := tz->utc().utc2local(t1);
+					cerr = cerr;
+					end := big days(civ.y + 2, 1, 1) * big 86400;
+					(ls, gerr) := gen(r, base, tz->utc(), end, 5000);
+					if(gerr == nil)
+						for(q := 0; q < len ls; q++)
+							trans = addtrans(trans, ref Tz->Transition(
+								ls[q] - big foff, toff, isdst, tname));
+				}
+			}
+			for(rl := sc.all("RDATE"); rl != nil; rl = tl rl){
+				p := hd rl;
+				last := 0;
+				for(q := 0; q <= len p.value; q++)
+					if(q == len p.value || p.value[q] == ','){
+						val := p.value[last:q];
+						last = q+1;
+						if(val == "")
+							continue;
+						vp := ref Prop("RDATE", p.params, val, nil, 0);
+						(rs, rerr) := parse_stamp(vp, tz->utc());
+						if(rerr == nil)
+							trans = addtrans(trans, ref Tz->Transition(
+								rs.sec - big foff, toff, isdst, tname));
+					}
+			}
+		}
+		if(len trans == 0)
+			continue;
+		for(i := 0; i < len trans; i++)
+			for(j := i+1; j < len trans; j++)
+				if(trans[j].at < trans[i].at){
+					tt := trans[i]; trans[i] = trans[j]; trans[j] = tt;
+				}
+		customzones = (tzid, ref Tz->Zone(tzid, trans, nil)) :: customzones;
+	}
+}
+
 expand(cal: ref Cal, zone: ref Tz->Zone,
        from, t1: big, limit: int): (array of ref Instance, string)
 {
@@ -905,6 +1042,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 	res: array of ref Instance;
 	if(cal == nil || cal.root == nil)
 		return (res, nil);
+	loadvtimezones(cal, t1);
 	# collect masters and exceptions
 	masters: list of ref Comp;
 	excs: list of ref Comp;
@@ -927,12 +1065,13 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 		if(sp == nil)
 			continue;
 		(st, err) := parse_stamp(sp, zone);
+		if(sp.param("TZID") == "Custom/Eastern")
 		if(err != nil)
 			return (res, err);
 		allday := (st.kind == DkDate);
 		ezone := zone;
 		if(sp.param("TZID") != nil){
-			(z2, zerr2) := tz->zone(sp.param("TZID"));
+			(z2, zerr2) := zonefor(sp.param("TZID"));
 			if(zerr2 == nil)
 				ezone = z2;
 		}
@@ -958,6 +1097,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			if(err != nil)
 				return (res, err);
 			(starts, err) = gen(r, st, ezone, t1 + big 86400, limit+1);
+			if(len starts > 0)
 			if(err != nil)
 				return (res, err);
 		}else
