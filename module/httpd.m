@@ -23,6 +23,10 @@ Httpd: module
 		requests:	int;		# per connection, default 100
 		idle:	int;		# ms, default 30000
 	};
+	Tlsconf: adt {
+		certfile, keyfile:	string;
+		alpn:		list of string;	# only http/1.1 is served
+	};
 
 	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
 	render:	fn(r: ref Response): array of byte;
@@ -31,6 +35,9 @@ Httpd: module
 	bodycap:	fn(method: string): int;
 	checklength:	fn(method: string, n: int): int;
 	keepalive:	fn(version, connection: string, used, max: int): int;
+	alpnparse:	fn(s: string): (list of string, string);
+	alpnselect:	fn(client, server: list of string): string;
+	tlsconf:	fn(certfile, keyfile, alpn: string): (ref Tlsconf, string);
 	serveconn:	fn(rfd, wfd: ref Sys->FD,
 			   serve: ref fn(r: ref Request): ref Response,
 			   l: ref Limits): string;

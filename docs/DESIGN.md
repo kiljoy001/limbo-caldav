@@ -743,6 +743,48 @@ XML and must keep `application/xml; charset=utf-8`.
   directly, and a loopback HTTP listener is only a future `-A`
   diagnostic with no credentials and read-only methods.
 
+**TLS wrapping of `serve` (design).**  A TLS listener keeps the shape of
+`serve`: announce, accept, one goroutine per connection.  For each
+accepted `Connection` the accept loop opens `nc.dir + "/data"` ORDWR and
+calls `Tls->server(fd, sc)` before reading any HTTP byte; a handshake
+failure closes the fd and writes no HTTP bytes (there is no plaintext
+error response on a TLS port).
+
+`sc` is built once at startup from `Httpd.tlsconf`:
+
+- the chain is `Tls->pemblocks(certpem, "CERTIFICATE")`;
+- the leaf key is `Tls->p256key(der)` where `der` is the first
+  `Tls->pemblocks(keypem, "PRIVATE KEY")` or `"EC PRIVATE KEY"`;
+- `sc.alpn` is the validated list (`http/1.1` only);
+- `Tls->checkserver(sc)` must return nil or startup fails.  TLS 1.3
+  only is the module's `server`, so there is no version knob to get
+  wrong (the client's `minver`/`maxver` in §5.4 are the other side).
+
+After the handshake `conn.alpn` is `http/1.1` when the client offered
+ALPN; a client that offered none is served HTTP/1.1 (RFC 7301 allows no
+protocol to be selected).  A client that offered ALPN but got no
+overlap is closed.
+
+The handshake has a watchdog (default 10 s): the accept loop starts a
+timer process that closes the fd if `Tls->server` has not returned; the
+blocked read then fails and the connection is dropped.  `maxhello`
+stays at the module's 16384 default; the HTTP limits of §5.2 apply only
+after the handshake.
+
+`ctl tls reload` reads the pair into a new `ServerConfig` and calls
+`checkserver`; only a valid pair replaces the live one, and only new
+accepts see it.  A running connection keeps its keys.
+
+`serveconn` takes `ref Sys->FD` today.  The TLS layer needs the same
+loop over `Tls->Conn.read`/`write`, so the next slice adds a small
+`Stream` adt (read/write references) and makes `serveconn` the fd
+wrapper, leaving the parser, limits and renderer unchanged.  That
+adapter, PEM loading, the accept loop and the watchdog are design only;
+nothing here listens.  The pure part is implemented now:
+`Httpd.alpnparse`, `alpnselect` and `tlsconf` check the ALPN policy and
+the file names without touching a file, and are tested in
+`t/httpd_test.b`.
+
 **Lifecycle and tests.**  `calsrv` gains the listener and request loop;
 the existing module tests stay socket-free.  A later `t/httpd_test.b`
 will open a loopback socket only inside the test harness, exercise
@@ -1256,7 +1298,13 @@ older than `grace`.
 ### 8.4 `httpd.m`
 
 The full interface is in §5.2.  It knows nothing about DAV; it parses
-HTTP/1.1 requests and calls one `Handler.serve`.
+HTTP/1.1 requests and calls one `Handler.serve`.  The TLS side is pure
+configuration for now: `Tlsconf` holds the certificate and key file
+names and the validated ALPN list; `alpnparse` reads a comma-separated
+preference list, `alpnselect` takes the server's first protocol the
+client also offers, and `tlsconf` refuses a missing name, a bad list or
+any protocol other than `http/1.1`.  No file is opened and no socket is
+created by these; the §5.5 TLS design says how `Tls->server` uses them.
 
 ### 8.5 `webdav.m`
 
@@ -2159,9 +2207,12 @@ Content-Length body with a pipelined suffix, chunked decoding, duplicate
 Content-Length, Content-Length with Transfer-Encoding, obsolete folding,
 bad version, incomplete headers, header/line limits, and response
 rendering (status, Server, Date, Connection, Content-Length, 204 no
-body).  `serveconn` is exercised over two in-process pipes: a first
-request is answered keep-alive, a second with `Connection: close`
-ends the loop.
+body).  It also checks the pure TLS configuration: ALPN parsing
+(spaces, empty elements, duplicates, bad tokens), server-preference
+selection, and `tlsconf` accepting `http/1.1` while refusing a missing
+file name, an empty list or `h2`.  `serveconn` is exercised over two
+in-process pipes: a first request is answered keep-alive, a second with
+`Connection: close` ends the loop.
 
 `t/front_test.b` wires `serveconn` to `Calsrv.Front` over pipes: a
 missing/bad password is 401 with the Basic challenge, ann PUT/GET/

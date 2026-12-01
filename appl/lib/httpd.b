@@ -415,6 +415,80 @@ keepalive(version, connection: string, used, max: int): int
 	return 0;
 }
 
+# ALPN protocol names are non-empty printable ASCII without a comma or
+# space; config lists are comma separated and may have space around.
+alpnname(s: string): int
+{
+	if(len s == 0 || len s > 255)
+		return 0;
+	for(i := 0; i < len s; i++){
+		c := int s[i];
+		if(c < 16r21 || c > 16r7E || c == ',')
+			return 0;
+	}
+	return 1;
+}
+
+revstr(l: list of string): list of string
+{
+	r: list of string;
+	for(; l != nil; l = tl l)
+		r = hd l :: r;
+	return r;
+}
+
+alpnparse(s: string): (list of string, string)
+{
+	if(s == nil || s == "")
+		return (nil, "alpn: no protocol");
+	out: list of string;
+	start := 0;
+	for(i := 0; i <= len s; i++){
+		if(i < len s && s[i] != ',')
+			continue;
+		p := htrim(s[start:i]);
+		if(!alpnname(p))
+			return (nil, "alpn: bad protocol");
+		dup := 0;
+		for(l := out; l != nil; l = tl l)
+			if(hd l == p)
+				dup = 1;
+		if(!dup)
+			out = p :: out;
+		start = i + 1;
+	}
+	return (revstr(out), nil);
+}
+
+# The server's order wins: the first protocol it offers that the
+# client also offers.  nil when they do not overlap.
+alpnselect(client, server: list of string): string
+{
+	for(s := server; s != nil; s = tl s)
+		for(c := client; c != nil; c = tl c)
+			if(hd s == hd c)
+				return hd s;
+	return nil;
+}
+
+# The pure part of a TLS server configuration.  The certificate and
+# key are read only at startup (Tls->checkserver); this checks the
+# names and the ALPN policy, which serves HTTP/1.1 only.
+tlsconf(certfile, keyfile, alpn: string): (ref Tlsconf, string)
+{
+	if(certfile == nil || certfile == "")
+		return (nil, "tls: no certificate file");
+	if(keyfile == nil || keyfile == "")
+		return (nil, "tls: no key file");
+	(al, e) := alpnparse(alpn);
+	if(e != nil)
+		return (nil, e);
+	for(l := al; l != nil; l = tl l)
+		if(hd l != "http/1.1")
+			return (nil, "tls: unsupported ALPN " + hd l);
+	return (ref Tlsconf(certfile, keyfile, al), nil);
+}
+
 appendbytes(a, b: array of byte): array of byte
 {
 	n := array[len a + len b] of byte;

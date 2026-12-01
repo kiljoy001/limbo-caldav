@@ -14,6 +14,7 @@ include "testing.m";
 include "httpd.m";
 	httpd: Httpd;
 	Request, Response, Header, Limits: import httpd;
+	Tlsconf: import httpd;
 
 HttpdTest: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
@@ -166,6 +167,46 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(httpd->keepalive("HTTP/1.0", "", 0, 100), 0, "1.0 default close");
 	t.asserteq(httpd->keepalive("HTTP/1.0", "keep-alive", 0, 100), 1, "1.0 keepalive");
 	t.asserteq(httpd->keepalive("HTTP/1.1", "", 100, 100), 0, "max requests");
+
+	# ALPN and the pure TLS server configuration
+	al: list of string;
+	e: string;
+	(al, e) = httpd->alpnparse("http/1.1");
+	t.assert(e == nil, "alpn parse");
+	t.assertseq(hd al, "http/1.1", "alpn one");
+	t.assert(tl al == nil, "alpn one only");
+	(al, e) = httpd->alpnparse("http/1.1, h2");
+	t.assert(e == nil, "alpn parse two");
+	t.assertseq(hd al, "http/1.1", "alpn first");
+	t.assertseq(hd tl al, "h2", "alpn second");
+	t.assert(tl tl al == nil, "alpn two");
+	(al, e) = httpd->alpnparse("http/1.1,http/1.1");
+	t.assert(e == nil && tl al == nil, "alpn dedup");
+	(al, e) = httpd->alpnparse("");
+	t.assert(al == nil && e != nil, "alpn missing");
+	(al, e) = httpd->alpnparse("http/1.1,,h2");
+	t.assert(al == nil && e != nil, "alpn empty element");
+	(al, e) = httpd->alpnparse("http/1.1 h2");
+	t.assert(al == nil && e != nil, "alpn space");
+	t.assertseq(httpd->alpnselect("h2" :: "http/1.1" :: nil,
+		"http/1.1" :: "h2" :: nil), "http/1.1", "alpn server order");
+	t.assert(httpd->alpnselect("h2" :: nil, "http/1.1" :: nil) == nil,
+		"alpn no overlap");
+
+	tc: ref Tlsconf;
+	(tc, e) = httpd->tlsconf("/lib/tls/cert.pem", "/lib/tls/key.pem",
+		"http/1.1");
+	t.assert(tc != nil && e == nil, "tls conf");
+	t.assertseq(tc.certfile, "/lib/tls/cert.pem", "tls cert path");
+	t.assertseq(hd tc.alpn, "http/1.1", "tls alpn");
+	(tc, e) = httpd->tlsconf("", "key.pem", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls no cert");
+	(tc, e) = httpd->tlsconf("cert.pem", "", "http/1.1");
+	t.assert(tc == nil && e != nil, "tls no key");
+	(tc, e) = httpd->tlsconf("cert.pem", "key.pem", "");
+	t.assert(tc == nil && e != nil, "tls no alpn");
+	(tc, e) = httpd->tlsconf("cert.pem", "key.pem", "h2");
+	t.assert(tc == nil && e != nil, "tls h2 refused");
 
 	t.assertseq(httpd->date(0), "Thu, 01 Jan 1970 00:00:00 GMT", "date epoch");
 	resp = ref Response(200, "", nil, array of byte "x");
