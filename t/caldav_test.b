@@ -222,7 +222,52 @@ init(nil: ref Draw->Context, nil: list of string)
 	(it, cerr) = c.get(third);
 	t.assert(it == nil && caldav->errclass(cerr) == caldav->Estorage, "deleted object gone");
 
+	# Time-range filtering and C:expand (RFC 4791 9.9).
+	rangeitems: array of ref Item;
+	(rangeitems, cerr) = c.queryrange("VEVENT", "20260111T000000Z", "20260112T000000Z", 0);
+	t.assert(cerr == nil, "queryrange: " + cerr);
+	ri := finditem(rangeitems, "/rec1.ics");
+	t.assert(ri != nil, "time-range finds the recurrence");
+	if(ri != nil)
+		t.assert(strstr(string ri.data, "RRULE:FREQ=DAILY;COUNT=3") >= 0, "unexpanded master bytes");
+
+	exp: array of ref Item;
+	(exp, cerr) = c.queryrange("VEVENT", "20260110T000000Z", "20260113T000000Z", 1);
+	t.assert(cerr == nil, "expand: " + cerr);
+	ei := finditem(exp, "/rec1.ics");
+	t.assert(ei != nil, "expand returns the event");
+	if(ei != nil){
+		body := string ei.data;
+		t.asserteq(countsub(body, "RECURRENCE-ID"), 3, "expand three instances");
+		t.assert(strstr(body, "RECURRENCE-ID:20260111T090000Z") >= 0, "expand middle instance");
+		t.assert(strstr(body, "RRULE") < 0, "expand drops the rule");
+	}
+	none: array of ref Item;
+	(none, cerr) = c.queryrange("VEVENT", "20260201T000000Z", "20260202T000000Z", 0);
+	t.assert(cerr == nil, "empty range: " + cerr);
+	t.assert(len none == 0, "range outside matches nothing");
+	dummy: array of ref Item;
+	(dummy, cerr) = c.queryrange("VEVENT", "", "", 1);
+	t.assert(cerr != nil && caldav->errclass(cerr) == caldav->Eparse, "expand needs a range");
+
 	finish(t);
+}
+
+finditem(a: array of ref Item, suffix: string): ref Item
+{
+	for(i := 0; i < len a; i++)
+		if(a[i] != nil && hassuffix(a[i].href, suffix))
+			return a[i];
+	return nil;
+}
+
+countsub(s, sub: string): int
+{
+	n := 0;
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			n++;
+	return n;
 }
 
 event(uid, summary: string): array of byte

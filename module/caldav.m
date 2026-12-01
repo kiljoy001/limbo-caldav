@@ -17,6 +17,8 @@ Caldav: module
 		discover:	fn(c: self ref Client): (string, string);
 		calendars:	fn(c: self ref Client): (array of ref Info, string);
 		query:		fn(c: self ref Client, comp: string): (array of ref Change, string);
+		queryrange:	fn(c: self ref Client, comp, start, end: string,
+				   expand: int): (array of ref Item, string);
 		multiget:	fn(c: self ref Client, hrefs: array of string): (array of ref Item, string);
 		sync:		fn(c: self ref Client, token: string): (array of ref Change, string, string);
 		get:		fn(c: self ref Client, href: string): (ref Item, string);

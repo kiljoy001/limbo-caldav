@@ -1113,6 +1113,8 @@ Caldav: module
 		discover:	fn(c: self ref Client): (string, string);
 		calendars:	fn(c: self ref Client): (array of ref Info, string);
 		query:		fn(c: self ref Client, comp: string): (array of ref Change, string);
+		queryrange:	fn(c: self ref Client, comp, start, end: string,
+				   expand: int): (array of ref Item, string);
 		multiget:	fn(c: self ref Client, hrefs: array of string): (array of ref Item, string);
 		sync:		fn(c: self ref Client, token: string): (array of ref Change, string, string);
 		get:		fn(c: self ref Client, href: string): (ref Item, string);
@@ -1129,7 +1131,13 @@ Caldav: module
 `put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
 for create; anything else is `If-Match`; empty means no condition.
 `put` returns the ETag the server reports for the stored object.
-`delete` takes the same `If-Match` value.  `sync` sends the token
+`delete` takes the same `If-Match` value.  `queryrange` adds `C:time-range` (UTC `YYYYMMDDTHHMMSSZ`) inside the
+component filter; with `expand` it also sends RFC 4791 9.9
+`C:expand`, and the server returns one component per instance in the
+range.  `expand` without both bounds is `Eparse`; the returned bytes are
+the server's, unmodified.
+
+`sync` sends the token
 verbatim (empty for the initial sync), returns the server's new token,
 and marks objects missing from the collection as `deleted`; a 403 on a
 token is `Eparse`, so the caller falls back to a full `query`.

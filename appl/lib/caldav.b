@@ -658,6 +658,47 @@ Client.query(c: self ref Client, comp: string): (array of ref Change, string)
 	return (changes, nil);
 }
 
+Client.queryrange(c: self ref Client, comp, start, end: string,
+	expand: int): (array of ref Item, string)
+{
+	if(expand && (start == "" || end == ""))
+		return (nil, "parse: expand needs start and end");
+	tr := "";
+	if(start != "" || end != "")
+		tr = "<C:time-range start=\"" + xesc(start) + "\" end=\"" +
+			xesc(end) + "\"/>";
+	inner := "";
+	if(comp != "")
+		inner = "<C:comp-filter name=\"" + xesc(comp) + "\">" + tr +
+			"</C:comp-filter>";
+	else
+		inner = tr;
+	ex := "";
+	if(expand)
+		ex = "<C:expand start=\"" + xesc(start) + "\" end=\"" +
+			xesc(end) + "\"/>";
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<D:prop><D:getetag/><C:calendar-data/></D:prop>" +
+		"<C:filter><C:comp-filter name=\"VCALENDAR\">" + inner +
+		"</C:comp-filter></C:filter>" + ex + "</C:calendar-query>";
+	(tree, err) := report(c, c.col.url, body);
+	if(tree == nil)
+		return (nil, err);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, merr);
+	items: array of ref Item;
+	for(l := msgs; l != nil; l = tl l){
+		m := hd l;
+		if(m.href == "" || m.data == "")
+			continue;
+		items = additem(items, ref Item(resolve(c.col.url, m.href), m.etag,
+			array of byte m.data));
+	}
+	return (items, nil);
+}
+
 Client.multiget(c: self ref Client, hrefs: array of string): (array of ref Item, string)
 {
 	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +

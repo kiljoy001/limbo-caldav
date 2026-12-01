@@ -118,6 +118,19 @@ case $code in
 	;;
 esac
 
+# A recurring event for time-range and expand.
+rec=$(printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//limbo-caldav//EN\r\nBEGIN:VEVENT\r\nUID:rec1\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T093000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Recurring\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+code=$(printf '%s' "$rec" | curl -s -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X PUT -H 'Content-Type: text/calendar; charset=utf-8' --data-binary @- \
+	"http://127.0.0.1:$port/$user/cal/rec1.ics")
+case $code in
+201|204) ;;
+*)
+	echo "caldav_test: recurring seed PUT returned $code" >&2
+	exit 1
+	;;
+esac
+
 mkdir -p "$root/tmp/opencode" "$root/dis/lib" "$root/t"
 cat > "$root/tmp/opencode/caldav.conf" <<EOF
 url=http://127.0.0.1:$port/$user/cal/
