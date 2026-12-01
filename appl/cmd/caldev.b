@@ -36,6 +36,9 @@ include "calsync.m";
 include "styxauth.m";
 	styxauth: Styxauth;
 
+include "factotum.m";
+	factotum: Factotum;
+
 Caldevcmd: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
 };
@@ -876,6 +879,26 @@ statustext(): array of byte
 	return array of byte (s + "\n");
 }
 
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+urlhost(url: string): string
+{
+	i := strstr(url, "://");
+	if(i < 0)
+		return url;
+	j := i+3;
+	k := j;
+	while(k < len url && url[k] != '/' && url[k] != ':')
+		k++;
+	return url[j:k];
+}
+
 refresh(): string
 {
 	terr := caldev->reload(store);
@@ -901,15 +924,33 @@ dosync(name: string): string
 		return "calsync: sync modules are not loaded";
 	summary := "";
 	found := 0;
+	fac: Factotum;
 	for(i := 0; i < len links; i++){
 		l := links[i];
 		if(name != "" && l.name != name)
 			continue;
 		found++;
+		user := l.user;
+		pass := l.pass;
+		if(user == ""){
+			if(fac == nil)
+				fac = load Factotum Factotum->PATH;
+			if(fac == nil){
+				lasterr = "sync " + l.name + ": factotum is not installed";
+				return lasterr;
+			}
+			fac->init();
+			host := urlhost(l.url);
+			(user, pass) = fac->getuserpasswd("proto=pass service=caldav server=" + host);
+			if(user == nil){
+				lasterr = "sync " + l.name + ": no factotum key for " + host;
+				return lasterr;
+			}
+		}
 		cl: ref Client;
 		serr: string;
 		(cl, serr) = caldav->open(ref Collection(l.coll, l.url, ""),
-			ref Cred(l.user, l.pass), 30000);
+			ref Cred(user, pass), 30000);
 		if(cl == nil){
 			lasterr = "sync " + l.name + ": " + serr;
 			return lasterr;

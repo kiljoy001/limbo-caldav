@@ -165,6 +165,7 @@ pass2=$pass
 EOF
 cat > "$root/tmp/opencode/sync.links" <<EOF
 rad sync http://127.0.0.1:$port/$user/sync/ $user $pass
+fact sync http://127.0.0.1:$port/$user/sync/
 EOF
 
 cp "$repo/module/caldev.m" "$repo/module/caldav.m" "$repo/module/calsync.m" "$repo/module/styxauth.m" "$root/module/"

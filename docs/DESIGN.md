@@ -453,10 +453,11 @@ The lock is advisory in each of these senses:
 and appears in `status`.  With no links it writes `sync/request`
 instead, and `localcron` runs `calsync` and clears it.  The links file
 is given by `-f`, one line per link:
-`<name> <collection> <url> [<user> <pass>]`.  It lives outside the
-store (mode 600 in tests) so the store and `config` never hold a
-secret; production reads credentials from factotum when that path is
-built.  An in-process ctl sync blocks the server for that one request;
+`<name> <collection> <url> [<user> <pass>]`.  A line without user and
+password is resolved through factotum with
+`proto=pass service=caldav server=<url host>`; if there is no such key
+the sync fails with a named error.  The file lives outside the store
+(mode 600 in tests) so the store and `config` never hold a secret.  An in-process ctl sync blocks the server for that one request;
 it is admin-initiated, and the scheduled path stays a separate
 process.
 
@@ -1654,10 +1655,12 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
   the remote validation, store lock and log all apply.  `-A` no-auth
   is only for loopback tests.
 - **Credentials:** HTTP uses a factotum key
-  `proto=pass service=caldav tag=<name> role=client`, read with
-  `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`).  For 9P,
-  the key/cert is named by `keyspec` and loaded with `Auth->key`
-  (`.ref/module/security.m:121-130`).  No secret in the store.
+  `proto=pass service=caldav server=<host> role=client`, read with
+  `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`); the
+  `caldev ctl sync` path now does this for links with no user/pass in
+  the `-f` file.  For 9P, the key/cert is named by `keyspec` and
+  loaded with `Auth->key` (`.ref/module/security.m:121-130`).  No
+  secret in the store.
 - **Store writes:** through `Caldev`, so the same lock and journal as
   `calsrv`/`caldev`; each imported object gets a new local `seq` and
   is immediately visible to CalDAV clients and the tile.
@@ -1851,7 +1854,9 @@ it and reads the object through the local mount.  `styxauth_test`
 makes a signer key with `createsignerkey`, authenticates a client and
 checks that a client without a key is refused.  `caldevauth_test`
 starts `caldev`, sets the key and a `tcp!*!15646` listener, then
-authenticates and mounts it.
+authenticates and mounts it.  The sync harness also starts factotum,
+adds a `service=caldav` password key, includes a link with no
+credentials and checks `ctl sync` resolves it.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd

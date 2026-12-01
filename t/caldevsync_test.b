@@ -171,6 +171,19 @@ init(nil: ref Draw->Context, nil: list of string)
 		return;
 	}
 
+	# factotum holds the link with no user/pass in the links file.
+	sys->create("/mnt", Sys->OREAD, 8r777|Sys->DMDIR);
+	sys->create("/mnt/factotum", Sys->OREAD, 8r777|Sys->DMDIR);
+	fac := load Cmd "/dis/auth/factotum.dis";
+	if(fac != nil){
+		fac->init(nil, "factotum" :: "-m" :: "/mnt/factotum" :: nil);
+		ffd := sys->open("/mnt/factotum/ctl", Sys->OWRITE);
+		if(ffd != nil){
+			sys->fprint(ffd, "key proto=pass service=caldav server=127.0.0.1 user=%s !password=%s\n", user, pass);
+			ffd = nil;
+		}
+	}
+
 	client: ref Client;
 	cerr: string;
 	(client, cerr) = caldav->open(ref Collection("sync", sync_url, ""),
@@ -255,6 +268,10 @@ init(nil: ref Draw->Context, nil: list of string)
 	(data, err) = readpath("/mnt/cal/status");
 	if(data != nil)
 		t.assert(strstr(string data, "sync rad pulled=") >= 0, "status reports the sync");
+	t.assert(ctl("sync fact") == nil, "factotum-backed link syncs");
+	(data, err) = readpath("/mnt/cal/status");
+	if(data != nil)
+		t.assert(strstr(string data, "sync fact") >= 0, "status reports the factotum link");
 
 	# A file write through the tree is pushed by ctl sync.
 	tree1 := event("tree1", "From tree");
