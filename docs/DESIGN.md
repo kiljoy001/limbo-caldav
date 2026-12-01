@@ -1233,7 +1233,10 @@ Caldav: module
 `put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
 for create; anything else is `If-Match`; empty means no condition.
 `putexists` is the other direction, `If-Match: *`: replace only if the
-object exists, otherwise `Econflict`.
+object exists, otherwise `Econflict`.  HTTP authentication is Basic by
+default; a 401 with a `Digest` challenge is retried once with an RFC
+7616 MD5 response (`qop=auth`, `algorithm=MD5`).  SHA-256 Digest is not
+implemented.
 `put` returns the ETag the server reports for the stored object.
 `delete` takes the same `If-Match` value.  `queryrange` adds `C:time-range` (UTC `YYYYMMDDTHHMMSSZ`) inside the
 component filter; with `expand` it also sends RFC 4791 9.9
@@ -1688,11 +1691,11 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
   is only for loopback tests.
 - **TLS and auth:** the client's HTTPS path is exercised against a
   second Radicale on 127.0.0.1 with a test CA installed in
-  `/lib/certs`; GET, PUT and DELETE all work.  HTTP Digest is not
-  implemented: Radicale 3.9 has no Digest auth backend (its backends
-  are Basic htpasswd, remote-user and external services), and
-  webclient has no Digest state machine to drive, so Basic is the only
-  tested HTTP authentication.
+  `/lib/certs`; GET, PUT and DELETE all work.  Radicale 3.9 has no
+  Digest backend (its backends are Basic htpasswd, remote-user and
+  external services), so `tools/digest_caldav.py` is a local challenge
+  fixture: the client answers its Digest/MD5 challenge and completes
+  `discover`.  The fixture is not a CalDAV server.
 - **Credentials:** HTTP uses a factotum key
   `proto=pass service=caldav server=<host> role=client`, read with
   `Factotum->getuserpasswd` (`.ref/module/factotum.m:22-33`); the
@@ -1911,7 +1914,8 @@ Radicale; it removes only its own temporary directory, the config
 files inside the emu root and the test CA.  It also starts a second
 Radicale over TLS on 127.0.0.1 with a generated CA, installs the CA's
 DER under `/lib/certs`, and the client tests GET/PUT/DELETE through the
-HTTPS URL.  The calsrv auth
+HTTPS URL.  It also starts the Digest challenge fixture and checks the
+client's Digest discover.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
 test root, create the `test` account with `auth/passwd`, and point
 calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`

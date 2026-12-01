@@ -19,6 +19,7 @@ pass=secret
 tmp=$(mktemp -d /tmp/opencode/caldav-test.XXXXXX)
 pid=
 tls_pid=
+digest_pid=
 clean=
 
 cleanup()
@@ -30,6 +31,10 @@ cleanup()
 	if [ -n "$tls_pid" ]; then
 		kill "$tls_pid" 2>/dev/null || true
 		wait "$tls_pid" 2>/dev/null || true
+	fi
+	if [ -n "$digest_pid" ]; then
+		kill "$digest_pid" 2>/dev/null || true
+		wait "$digest_pid" 2>/dev/null || true
 	fi
 	if [ -n "$clean" ]; then
 		rm -rf "$tmp"
@@ -242,6 +247,28 @@ case $code in
 	;;
 esac
 
+# Radicale has no Digest backend; a local challenge fixture tests the
+# client's Digest path.
+digest_port=${CALDAV_DIGEST_PORT:-52329}
+python3 "$repo/tools/digest_caldav.py" "$digest_port" "$user" "$pass" \
+	> "$tmp/digest.log" 2>&1 &
+digest_pid=$!
+ready=0
+n=0
+while [ "$n" -lt 50 ]; do
+	if curl -s -o /dev/null "http://127.0.0.1:$digest_port/"; then
+		ready=1
+		break
+	fi
+	n=$((n + 1))
+	sleep 0.1
+done
+if [ "$ready" -ne 1 ]; then
+	echo "caldav_test: digest fixture did not start" >&2
+	tail -n 20 "$tmp/digest.log" >&2 || true
+	exit 1
+fi
+
 mkdir -p "$root/tmp/opencode" "$root/dis/lib" "$root/t"
 cat > "$root/tmp/opencode/caldav.conf" <<EOF
 url=http://127.0.0.1:$port/$user/cal/
@@ -249,6 +276,9 @@ sync_url=http://127.0.0.1:$port/$user/sync/
 user=$user
 pass=$pass
 tls_url=https://127.0.0.1:$tls_port/$user/tls/
+digest_url=http://127.0.0.1:$digest_port/$user/cal/
+digest_user=$user
+digest_pass=$pass
 user2=bob
 pass2=$pass
 EOF

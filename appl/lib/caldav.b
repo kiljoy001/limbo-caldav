@@ -11,6 +11,9 @@ include "sys.m";
 
 include "draw.m";
 
+include "keyring.m";
+	keyring: Keyring;
+
 include "webclient.m";
 	webclient: Webclient;
 	Response, Header: import webclient;
@@ -413,6 +416,113 @@ autherr(resp: ref Response): string
 	return "auth: " + string resp.statuscode + " " + resp.status;
 }
 
+hexdigest(s: string): string
+{
+	if(keyring == nil)
+		return "";
+	d := array[Keyring->MD5dlen] of byte;
+	keyring->md5(array of byte s, len s, d, nil);
+	h := "0123456789abcdef";
+	out := "";
+	for(i := 0; i < len d; i++)
+		out += h[(int d[i] >> 4) & 15:][0:1] + h[int d[i] & 15:][0:1];
+	return out;
+}
+
+dtrim(s: string): string
+{
+	i := 0;
+	while(i < len s && (s[i] == ' ' || s[i] == '\t'))
+		i++;
+	j := len s;
+	while(j > i && (s[j-1] == ' ' || s[j-1] == '\t'))
+		j--;
+	return s[i:j];
+}
+
+digestparam(s, name: string): string
+{
+	i := 0;
+	while(i < len s){
+		while(i < len s && (s[i] == ' ' || s[i] == ',' || s[i] == '\t'))
+			i++;
+		j := i;
+		while(j < len s && s[j] != '=')
+			j++;
+		if(j >= len s)
+			break;
+		key := dtrim(s[i:j]);
+		i = j+1;
+		val := "";
+		if(i < len s && s[i] == '"'){
+			i++;
+			j = i;
+			while(j < len s && s[j] != '"')
+				j++;
+			val = s[i:j];
+			i = j+1;
+		}else{
+			j = i;
+			while(j < len s && s[j] != ',')
+				j++;
+			val = dtrim(s[i:j]);
+			i = j;
+		}
+		if(key == name)
+			return val;
+	}
+	return nil;
+}
+
+urlpath(url: string): string
+{
+	i := strstr(url, "://");
+	if(i < 0)
+		return url;
+	j := i+3;
+	while(j < len url && url[j] != '/')
+		j++;
+	if(j >= len url)
+		return "/";
+	return url[j:];
+}
+
+digestauth(chal, method, url, user, pass: string): string
+{
+	if(len chal > 7 && chal[0:7] == "Digest ")
+		chal = chal[7:];
+	nonce := digestparam(chal, "nonce");
+	realm := digestparam(chal, "realm");
+	if(nonce == nil || realm == nil)
+		return nil;
+	alg := digestparam(chal, "algorithm");
+	if(alg != nil && alg != "MD5")
+		return nil;
+	qop := digestparam(chal, "qop");
+	if(qop != nil && strstr(qop, "auth") < 0)
+		return nil;
+	uri := urlpath(url);
+	ha1 := hexdigest(user + ":" + realm + ":" + pass);
+	ha2 := hexdigest(method + ":" + uri);
+	cnonce := hexdigest(string sys->millisec() + ":" + string sys->pctl(0, nil));
+	nc := "00000001";
+	resp := "";
+	if(qop != nil && qop != "")
+		resp = hexdigest(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+	else
+		resp = hexdigest(ha1 + ":" + nonce + ":" + ha2);
+	out := "Digest username=\"" + user + "\", realm=\"" + realm +
+		"\", nonce=\"" + nonce + "\", uri=\"" + uri +
+		"\", response=\"" + resp + "\"";
+	if(qop != nil && qop != "")
+		out += ", qop=auth, nc=" + nc + ", cnonce=\"" + cnonce + "\"";
+	opaque := digestparam(chal, "opaque");
+	if(opaque != nil)
+		out += ", opaque=\"" + opaque + "\"";
+	out += ", algorithm=MD5";
+	return out;
+}
+
 call(c: ref Client, method, url: string, hdrs: list of Header,
 	body: array of byte): (ref Response, string)
 {
@@ -424,6 +534,21 @@ call(c: ref Client, method, url: string, hdrs: list of Header,
 		if(err == nil)
 			err = "request failed";
 		return (nil, "offline: " + err);
+	}
+	if(resp.statuscode == 401 && c.cred != nil){
+		wa := resp.hdrval("WWW-Authenticate");
+		if(wa != nil && strstr(wa, "Digest ") == 0){
+			da := digestauth(wa, method, url, c.cred.user, c.cred.pass);
+			if(da != nil){
+				h2 := Header("Authorization", da) :: hdrs;
+				(resp2, err2) := webclient->requestbounded(method, url, h2,
+					body, 0, c.ms, MaxBody);
+				if(resp2 != nil)
+					return (resp2, nil);
+				if(err2 != nil)
+					return (nil, "offline: " + err2);
+			}
+		}
 	}
 	return (resp, nil);
 }
@@ -511,6 +636,7 @@ report(c: ref Client, url, body: string): (ref XNode, string)
 open(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string)
 {
 	sys = load Sys Sys->PATH;
+	keyring = load Keyring Keyring->PATH;
 	webclient = load Webclient Webclient->PATH;
 	if(webclient == nil)
 		return (nil, "offline: webclient is not installed");
