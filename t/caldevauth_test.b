@@ -88,6 +88,23 @@ init(nil: ref Draw->Context, nil: list of string)
 	(st, serr) = caldev->initstore(root);
 	if(st == nil)
 		raise "fail:store:" + serr;
+	ev := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:acl1\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260115T090000Z\r\nDTEND:20260115T100000Z\r\n"+
+		"SUMMARY:ACL\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(e0, e0err) := caldev->write(st, "cal", "acl1", array of byte ev);
+	e0 = e0;
+	if(e0err != nil)
+		raise "fail:seed:" + e0err;
+	(e1, e1err) := caldev->write(st, "other", "acl1", array of byte ev);
+	e1 = e1;
+	if(e1err != nil)
+		raise "fail:seed2:" + e1err;
+	afd := sys->create(root + "/acl", Sys->OWRITE, 8r600);
+	if(afd != nil){
+		sys->fprint(afd, "test cal r\n");
+		afd = nil;
+	}
 
 	keyfile := root + "/key";
 	cmd := load Cmd "/dis/auth/createsignerkey.dis";
@@ -126,6 +143,25 @@ init(nil: ref Draw->Context, nil: list of string)
 				t.assert(err == nil && data != nil, "read authenticated tree: " + err);
 				if(data != nil)
 					t.assert(strstr(string data, "root " + root) >= 0, "authenticated config");
+				(data, err) = readpath("/mnt/cala-net/calendars/local/cal/acl1.ics");
+				t.assert(err == nil && data != nil, "acl read allowed: " + err);
+				(data, err) = readpath("/mnt/cala-net/calendars/local/other/acl1.ics");
+				t.assert(err != nil, "acl read denied");
+				(data, err) = readpath("/mnt/cala-net/calendar/index");
+				t.assert(err != nil, "acl views need every collection");
+				cfd: ref Sys->FD;
+				cfd = sys->create("/mnt/cala-net/calendars/local/cal/a2.ics", Sys->OWRITE, 8r666);
+				t.assert(cfd == nil, "acl create denied");
+				cfd = nil;
+				cfd = sys->open("/mnt/cala-net/ctl", Sys->OWRITE);
+				t.assert(cfd == nil, "acl ctl denied");
+				cfd = nil;
+				cfd = sys->create("/mnt/cala/calendars/local/cal/l2.ics", Sys->OWRITE, 8r666);
+				t.assert(cfd != nil, "local mount still writes");
+				if(cfd != nil){
+					sys->write(cfd, array of byte ev, len ev);
+					cfd = nil;
+				}
 				sys->unmount(nil, "/mnt/cala-net");
 			}
 			cfd = nil;

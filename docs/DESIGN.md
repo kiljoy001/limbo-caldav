@@ -405,6 +405,21 @@ collections; a foreign caller sees its own (and any shared family
 collection in the ACL).  Reads of another user's collection are
 `Eperm`.
 
+**Per-user ACLs.**  An authenticated listener connection is served
+under its certificate id.  `store/acl` holds lines
+`<user> <collection> <r|rw>`; `*` matches every user or collection.  If
+the file is absent, an authenticated user is trusted with full access
+(the previous behaviour); once it exists, a user with no matching line
+has none.  The local mount (`user == ""`) is always `rw`.  `caldev`
+filters directory listings, walk, raw object/etag/meta/lock reads,
+creates, writes and removes, and the task object tree; `calendar/`,
+`calendar.status` and the JSON views require `r` on every displayed
+collection, so a restricted user uses the raw tree rather than a
+partially filtered tile.  `ctl` is writable only by the local mount.
+`setid` stays 0: the store files are single-owner, so switching the
+process identity would lose file access; the ACLs are enforced at the
+9P boundary, and per-user file ownership is future work.
+
 **Local writes.**  Writing `calendars/<user>/<collection>/<uid>.ics`
 with `OCREATE|OWRITE` (create) or `OWRITE|OTRUNC` (replace) buffers
 per fid, validates on clunk (one `VCALENDAR`, one UID matching the
@@ -1322,8 +1337,10 @@ Styxauth: module
 (`.ref/module/security.m:123`, `.ref/appl/lib/auth.b:83`) on each
 connection, and calls `serve` with the authenticated fd and id.  The
 client's `Tattach.uname` is not trusted.  `setid=0` is deliberate: the
-single-user store has no per-user file authority to switch to; when
-that exists, `Auth->server` gets `setid=1` and the id from `/dev/user`.
+single-user store has no per-user file authority to switch to; the
+`store/acl` checks in §4 enforce read/write per collection, and when
+per-user file ownership exists, `Auth->server` gets `setid=1` and the
+id from `/dev/user`.
 `auth=0` is the loopback `-A` test mode.
 
 ### 8.11 `caldev9p.m`
@@ -1875,8 +1892,12 @@ at `/mnt/calnet`, reads `config` through it, writes `net1.ics` through
 it and reads the object through the local mount.  `styxauth_test`
 makes a signer key with `createsignerkey`, authenticates a client and
 checks that a client without a key is refused.  `caldevauth_test`
-starts `caldev`, sets the key and a `tcp!*!15646` listener, then
-authenticates and mounts it.  The sync harness also starts factotum,
+starts `caldev` with an ACL granting its certificate id read-only access
+to one collection and an unreadable second collection, sets the key
+and a `tcp!*!15646` listener, then authenticates and mounts it; reads
+of the granted collection work, the other collection and the Wada views
+are refused, create and ctl are refused, and the local mount still
+writes.  The sync harness also starts factotum,
 adds a `service=caldav` password key, includes a link with no
 credentials and checks `ctl sync` resolves it.
 

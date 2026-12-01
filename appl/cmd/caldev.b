@@ -64,6 +64,13 @@ links: array of ref Link;
 locks: array of ref Lockent;
 lastsync: string;
 lasterr: string;
+
+AclEnt: adt {
+	user, coll, perm: string;
+};
+
+acl: list of ref AclEnt;
+aclset: int;
 shown: array of string;
 listen9p: string;
 keypath: string;
@@ -310,6 +317,7 @@ init(nil: ref Draw->Context, args: list of string)
 	if(today != "")
 		if((err = caldev->setday(store, today)) != nil)
 			raise "fail:" + err;
+	loadacl();
 	if(linksfile != ""){
 		terr := readlinks(linksfile);
 		if(terr != nil)
@@ -366,12 +374,12 @@ init(nil: ref Draw->Context, args: list of string)
 	if(sys->pipe(fds) < 0)
 		raise "fail:pipe";
 	navops = chan of ref Navop;
-	spawn navigator(navops);
+	spawn navigator(navops, "");
 	(tchan, srv) := Styxserver.new(fds[0], Navigator.new(navops), qpath(Qroot, 0, 0));
 	srv.msize = 65536 + Styx->IOHDRSZ;
 	fds[0] = nil;
 	pidc := chan of int;
-	spawn serveloop(tchan, srv, pidc);
+	spawn serveloop(tchan, srv, pidc, "");
 	<-pidc;
 
 	ensuredir(mountpt);
@@ -409,14 +417,14 @@ ensuredir(path: string)
 	sys->create(path, Sys->OREAD, 8r777|Sys->DMDIR);
 }
 
-navigator(navops: chan of ref Navop)
+navigator(navops: chan of ref Navop, user: string)
 {
 	while((m := <-navops) != nil){
 		pick n := m {
 		Stat =>
 			n.reply <-= dirgen(n.path);
 		Walk =>
-			(d, err) := walk(n.path, n.name);
+			(d, err) := walk(n.path, n.name, user);
 			if(d == nil)
 				n.reply <-= (nil, err);
 			else
@@ -446,12 +454,16 @@ navigator(navops: chan of ref Navop)
 				ents = appendq(ents, qpath(Quser,0,0));
 			Quser =>
 				for(i := 0; i < len colls; i++)
-					ents = appendq(ents, qpath(Qcolldir, i, 0));
+					if(canreadcoll(user, colls[i]))
+						ents = appendq(ents, qpath(Qcolldir, i, 0));
 			Qcollections =>
 				for(i := 0; i < len colls; i++)
-					ents = appendq(ents, qpath(Qcollmeta, i, 0));
+					if(canreadcoll(user, colls[i]))
+						ents = appendq(ents, qpath(Qcollmeta, i, 0));
 			Qcolldir =>
 				ci := qa(n.path);
+				if(ci >= len colls || !canreadcoll(user, colls[ci]))
+					continue;
 				ents = appendq(ents, qpath(Qmeta, ci, 0));
 				for(i := 0; i < len locks; i++)
 					if(locks[i] != nil && locks[i].coll == colls[ci])
@@ -469,6 +481,8 @@ navigator(navops: chan of ref Navop)
 					ents = appendq(ents, qpath(Qtaskdate, d, 0));
 			Qtaskobjdir =>
 				for(i := 0; i < len todos; i++){
+					if(todos[i] == nil || !canreadcoll(user, todos[i].collection))
+						continue;
 					ents = appendq(ents, qpath(Qtaskobj, i, 0));
 					ents = appendq(ents, qpath(Qtasketag, i, 0));
 				}
@@ -515,7 +529,7 @@ todayof(): string
 
 datearg := "";
 
-walk(parent: big, name: string): (ref Sys->Dir, string)
+walk(parent: big, name: string, user: string): (ref Sys->Dir, string)
 {
 	t := qtype(parent);
 	if(name == ".."){
@@ -540,7 +554,10 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		"status" => return dirgen(qpath(Qstatus,0,0));
 		"config" => return dirgen(qpath(Qconfig,0,0));
 		"calendar" => return dirgen(qpath(Qcalendar,0,0));
-		"calendar.status" => return dirgen(qpath(Qcalstatus,0,0));
+		"calendar.status" =>
+			if(!allread(user))
+				return (nil, Eperm);
+			return dirgen(qpath(Qcalstatus,0,0));
 		"calendars" => return dirgen(qpath(Qcalendars,0,0));
 		"day" => return dirgen(qpath(Qdaydir,0,0));
 		"range" => return dirgen(qpath(Qrangedir,0,0));
@@ -548,6 +565,8 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		"collections" => return dirgen(qpath(Qcollections,0,0));
 		}
 	Qcalendar =>
+		if(!allread(user))
+			return (nil, Eperm);
 		if(name == "index")
 			return dirgen(qpath(Qindex,0,0));
 		d := daynum(name);
@@ -555,20 +574,25 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 			return dirgen(qpath(Qdayfile, d, 0));
 	Qcollections =>
 		for(i := 0; i < len colls; i++)
-			if(name == colls[i])
+			if(name == colls[i] && canreadcoll(user, colls[i]))
 				return dirgen(qpath(Qcollmeta, i, 0));
 	Qcalendars =>
 		if(name == "local")
 			return dirgen(qpath(Quser,0,0));
 	Quser =>
 		for(i := 0; i < len colls; i++)
-			if(colls[i] == name)
+			if(colls[i] == name && canreadcoll(user, colls[i]))
 				return dirgen(qpath(Qcolldir, i, 0));
 	Qcolldir =>
 		ci := qa(parent);
 		if(ci >= len colls)
 			return (nil, Enotfound);
 		i: int;
+		if(issuffix(name, ".lock")){
+			if(!canwritecoll(user, colls[ci]))
+				return (nil, Eperm);
+		}else if(!canreadcoll(user, colls[ci]))
+			return (nil, Eperm);
 		if(name == ".meta")
 			return dirgen(qpath(Qmeta, ci, 0));
 		for(i = 0; i < len locks; i++)
@@ -584,6 +608,8 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 					return dirgen(qpath(Qetag, i, 0));
 			}
 	Qtasksdir =>
+		if(!allread(user))
+			return (nil, Eperm);
 		if(name == "index")
 			return dirgen(qpath(Qtaskindex,0,0));
 		if(name == "objects")
@@ -601,10 +627,14 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 				return dirgen(qpath(Qtasketag, i, 0));
 		}
 	Qdaydir =>
+		if(!allread(user))
+			return (nil, Eperm);
 		d := daynum(name);
 		if(d >= 0)
 			return dirgen(qpath(Qdayjson, d, 0));
 	Qrangedir =>
+		if(!allread(user))
+			return (nil, Eperm);
 		# <from>-<to>, fixed widths
 		if(len name == 21 && name[10] == '-'){
 			d0 := daynum(name[0:10]);
@@ -899,6 +929,101 @@ urlhost(url: string): string
 	return url[j:k];
 }
 
+loadacl()
+{
+	acl = nil;
+	aclset = 0;
+	(data, err) := slurp(store.root + "/acl");
+	if(err != nil || data == nil)
+		return;
+	aclset = 1;
+	(nl, lines) := sys->tokenize(string data, "\n");
+	nl = nl;
+	for(; lines != nil; lines = tl lines){
+		line := hd lines;
+		if(len line == 0 || line[0] == '#')
+			continue;
+		f := split(line);
+		if(len f < 3)
+			continue;
+		acl = ref AclEnt(f[0], f[1], f[2]) :: acl;
+	}
+}
+
+aclperm(user, coll: string): string
+{
+	if(user == "" || user == "local" || !aclset)
+		return "rw";
+	best := "";
+	for(l := acl; l != nil; l = tl l){
+		e := hd l;
+		if((e.user == "*" || e.user == user) &&
+		   (e.coll == "*" || e.coll == coll)){
+			if(strstr(e.perm, "w") >= 0)
+				return "rw";
+			best = "r";
+		}
+	}
+	return best;
+}
+
+canreadcoll(user, coll: string): int
+{
+	return strstr(aclperm(user, coll), "r") >= 0;
+}
+
+canwritecoll(user, coll: string): int
+{
+	return strstr(aclperm(user, coll), "w") >= 0;
+}
+
+allread(user: string): int
+{
+	for(i := 0; i < len colls; i++)
+		if(!canreadcoll(user, colls[i]))
+			return 0;
+	return 1;
+}
+
+readable(user: string, path: big): int
+{
+	t := qtype(path);
+	i := qa(path);
+	case t {
+	Qobj or Qetag or Qmeta or Qlock =>
+		if(i >= len colls)
+			return 0;
+		return canreadcoll(user, colls[i]);
+	Qtaskobj or Qtasketag =>
+		if(i >= len todos || todos[i] == nil)
+			return 0;
+		return canreadcoll(user, todos[i].collection);
+	Qindex or Qcalstatus or Qdayfile or Qdayjson or Qrangefile or
+	Qtaskindex or Qtaskdate =>
+		return allread(user);
+	}
+	return 1;
+}
+
+writable(user: string, path: big): int
+{
+	t := qtype(path);
+	i := qa(path);
+	case t {
+	Qobj or Qlock =>
+		if(i >= len colls)
+			return 0;
+		return canwritecoll(user, colls[i]);
+	Qtaskobj =>
+		if(i >= len todos || todos[i] == nil)
+			return 0;
+		return canwritecoll(user, todos[i].collection);
+	Qctl =>
+		return user == "" || user == "local";
+	}
+	return 0;
+}
+
 refresh(): string
 {
 	terr := caldev->reload(store);
@@ -1002,6 +1127,7 @@ ctlcmd(s: string): string
 		terr = caldev->reload(store);
 		if(terr != nil)
 			return terr;
+		loadacl();
 		rebuild();
 		return nil;
 	"compact" =>
@@ -1130,16 +1256,17 @@ start9p(addr: string): string
 
 serve9p(fd: ref Sys->FD, user: string): string
 {
-	user = user;
+	navops := chan of ref Navop;
+	spawn navigator(navops, user);
 	(tchan, srv) := Styxserver.new(fd, Navigator.new(navops), qpath(Qroot, 0, 0));
 	srv.msize = 65536 + Styx->IOHDRSZ;
 	pidc := chan of int;
-	spawn serveloop(tchan, srv, pidc);
+	spawn serveloop(tchan, srv, pidc, user);
 	<-pidc;
 	return nil;
 }
 
-serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
+serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int, user: string)
 {
 	pidc <-= sys->pctl(0, nil);
 	while((m := <-tchan) != nil){
@@ -1156,6 +1283,10 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 			ci := qa(c.path);
 			if(ci >= len colls){
 				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+				continue;
+			}
+			if(!canwritecoll(user, colls[ci])){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
 			if(gm.perm & Sys->DMDIR){
@@ -1234,6 +1365,10 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
+			if(omode != Sys->OREAD && !writable(user, c.path)){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
 			if(t == Qobj && omode != Sys->OREAD)
 				c.data = array[0] of byte;
 			c.open(omode, Sys->Qid(c.path, 0, c.qtype));
@@ -1261,6 +1396,10 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.read(gm);
 				continue;
 			}
+			if(!readable(user, c.path)){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
 			data := readfile(c.path);
 			if(data == nil){
 				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
@@ -1274,6 +1413,10 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				continue;
 			}
 			t := qtype(c.path);
+			if(!writable(user, c.path)){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
 			if(t == Qctl){
 				cerr := ctlcmd(string gm.data);
 				if(cerr != nil){
@@ -1320,6 +1463,10 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				continue;
 			}
 			if(qtype(c.path) == Qlock){
+				if(!writable(user, c.path)){
+					srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+					continue;
+				}
 				i := qa(c.path);
 				if(i >= len locks || locks[i] == nil){
 					srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
@@ -1330,7 +1477,7 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.reply(ref Rmsg.Remove(gm.tag));
 				continue;
 			}
-			if(qtype(c.path) != Qobj){
+			if(qtype(c.path) != Qobj || !writable(user, c.path)){
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
