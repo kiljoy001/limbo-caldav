@@ -414,3 +414,113 @@ keepalive(version, connection: string, used, max: int): int
 		return 1;
 	return 0;
 }
+
+appendbytes(a, b: array of byte): array of byte
+{
+	n := array[len a + len b] of byte;
+	n[0:] = a;
+	n[len a:] = b;
+	return n;
+}
+
+writeall(fd: ref Sys->FD, b: array of byte): int
+{
+	n := 0;
+	while(n < len b){
+		m := sys->write(fd, b[n:], len b - n);
+		if(m <= 0)
+			return -1;
+		n += m;
+	}
+	return n;
+}
+
+nowsec(): int
+{
+	if(daytime == nil)
+		daytime = load Daytime Daytime->PATH;
+	if(daytime == nil)
+		return 0;
+	return daytime->now();
+}
+
+serveconn(rfd, wfd: ref Sys->FD,
+	  serve: ref fn(r: ref Request): ref Response,
+	  l: ref Limits): string
+{
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	maxreq := 100;
+	if(l != nil && l.requests > 0)
+		maxreq = l.requests;
+	buf: array of byte;
+	used := 0;
+	for(;;){
+		(req, consumed, err) := parse(buf, l);
+		if(err != nil){
+			if(strstr(err, "incomplete") == 0){
+				tmp := array[8192] of byte;
+				n := sys->read(rfd, tmp, len tmp);
+				if(n < 0)
+					return sys->sprint("%r");
+				if(n == 0){
+					if(len buf == 0)
+						return nil;
+					return "incomplete request";
+				}
+				buf = appendbytes(buf, tmp[0:n]);
+				continue;
+			}
+			r := ref Response(400, "", nil, array of byte "bad request\n");
+			writeall(wfd, renderat(r, 0, nowsec()));
+			return err;
+		}
+		resp := serve(req);
+		if(resp == nil)
+			resp = ref Response(500, "", nil, array of byte "server error\n");
+		ka := keepalive(req.version, hdrval(req, "Connection"), used+1, maxreq);
+		if(writeall(wfd, renderat(resp, ka, nowsec())) < 0)
+			return sys->sprint("%r");
+		used++;
+		if(consumed >= len buf)
+			buf = nil;
+		else
+			buf = buf[consumed:];
+		if(!ka)
+			return nil;
+	}
+}
+
+serve(addr: string,
+      servefn: ref fn(r: ref Request): ref Response,
+      l: ref Limits): string
+{
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	(ok, ac) := sys->announce(addr);
+	if(ok < 0)
+		return sys->sprint("%r");
+	spawn acceptloop(ac, servefn, l);
+	return nil;
+}
+
+acceptloop(ac: Sys->Connection,
+	   servefn: ref fn(r: ref Request): ref Response,
+	   l: ref Limits)
+{
+	for(;;){
+		(ok, nc) := sys->listen(ac);
+		if(ok < 0)
+			return;
+		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
+		if(fd != nil)
+			spawn servewrap(fd, fd, servefn, l);
+	}
+}
+
+servewrap(rfd, wfd: ref Sys->FD,
+	  servefn: ref fn(r: ref Request): ref Response,
+	  l: ref Limits)
+{
+	serveconn(rfd, wfd, servefn, l);
+}

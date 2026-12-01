@@ -27,6 +27,47 @@ strstr(s, sub: string): int
 	return -1;
 }
 
+serveok(nil: ref Request): ref Response
+{
+	return ref Response(200, "", nil, array of byte "ok");
+}
+
+runserver(rfd, wfd: ref Sys->FD, done: chan of string)
+{
+	done <-= httpd->serveconn(rfd, wfd, serveok, nil);
+}
+
+readresp(fd: ref Sys->FD): string
+{
+	buf := array[8192] of byte;
+	n := 0;
+	cl := -1;
+	hdr := -1;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		s := string buf[0:n];
+		if(hdr < 0)
+			hdr = strstr(s, "\r\n\r\n");
+		if(hdr >= 0 && cl < 0){
+			i := strstr(s, "Content-Length: ");
+			if(i >= 0){
+				j := i + len "Content-Length: ";
+				cl = 0;
+				while(j < len s && s[j] >= '0' && s[j] <= '9'){
+					cl = cl*10 + int (s[j] - '0');
+					j++;
+				}
+			}
+		}
+		if(hdr >= 0 && cl >= 0 && n >= hdr+4+cl)
+			break;
+	}
+	return string buf[0:n];
+}
+
 init(nil: ref Draw->Context, nil: list of string)
 {
 	sys = load Sys Sys->PATH;
@@ -136,6 +177,27 @@ init(nil: ref Draw->Context, nil: list of string)
 	resp = ref Response(200, "", ref Header("Connection", "upgrade") :: nil, array of byte "x");
 	out = string httpd->renderat(resp, 1, 0);
 	t.assert(strstr(out, "Connection: upgrade\r\n") > 0, "explicit connection kept");
+
+	# serveconn through a pair of in-process pipes, no socket.
+	c2s := array[2] of ref Sys->FD;
+	s2c := array[2] of ref Sys->FD;
+	t.assert(sys->pipe(c2s) == 0, "pipe c2s");
+	t.assert(sys->pipe(s2c) == 0, "pipe s2c");
+	done := chan of string;
+	spawn runserver(c2s[0], s2c[1], done);
+	req1 := "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+	sys->write(c2s[1], array of byte req1, len req1);
+	r1 := readresp(s2c[0]);
+	t.assert(strstr(r1, "HTTP/1.1 200 OK\r\n") == 0, "serve first status");
+	t.assert(strstr(r1, "Connection: keep-alive\r\n") > 0, "serve keepalive");
+	t.assert(strstr(r1, "\r\n\r\nok") > 0, "serve body");
+	req2 := "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+	sys->write(c2s[1], array of byte req2, len req2);
+	r2 := readresp(s2c[0]);
+	t.assert(strstr(r2, "Connection: close\r\n") > 0, "serve close");
+	c2s[1] = nil;
+	serr := <-done;
+	t.assert(serr == nil, "serve end: " + serr);
 
 	finish(t);
 }

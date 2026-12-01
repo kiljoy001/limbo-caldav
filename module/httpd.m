@@ -31,4 +31,9 @@ Httpd: module
 	bodycap:	fn(method: string): int;
 	checklength:	fn(method: string, n: int): int;
 	keepalive:	fn(version, connection: string, used, max: int): int;
+	serveconn:	fn(rfd, wfd: ref Sys->FD,
+			   serve: ref fn(r: ref Request): ref Response,
+			   l: ref Limits): string;
+	serve:	fn(addr: string, serve: ref fn(r: ref Request): ref Response,
+		   l: ref Limits): string;
 };

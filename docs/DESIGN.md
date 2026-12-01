@@ -583,8 +583,12 @@ so pipelined requests can be split; `render` writes the status, headers,
 for deterministic tests; `date` formats an epoch.  Limits are enforced
 before allocation.  `bodycap` (PUT 10 MiB, XML methods 1 MiB), `checklength`
 (0 or 413) and `keepalive` (HTTP/1.1 default, close, HTTP/1.0
-keep-alive, request cap) are pure helpers for the serve loop.  `serve`
-and the listener are the next slice.
+keep-alive, request cap) are pure helpers for the serve loop.
+`serveconn` reads one or more requests from an fd pair, parses, calls the
+handler, renders with the keep-alive decision and shifts the buffer;
+`serve` announces and accepts, spawning `serveconn` on each data fd.  The
+connection loop is tested through an in-process pipe pair; the listening
+socket is not exercised yet.  Auth and TLS wrapping are still §5.5.
 
 Request rules:
 
@@ -2090,7 +2094,10 @@ collection.
 Content-Length body with a pipelined suffix, chunked decoding, duplicate
 Content-Length, Content-Length with Transfer-Encoding, obsolete folding,
 bad version, incomplete headers, header/line limits, and response
-rendering (status, Server, Content-Length, 204 no body).
+rendering (status, Server, Date, Connection, Content-Length, 204 no
+body).  `serveconn` is exercised over two in-process pipes: a first
+request is answered keep-alive, a second with `Connection: close`
+ends the loop.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
