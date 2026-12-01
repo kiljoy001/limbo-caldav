@@ -1218,13 +1218,18 @@ case-insensitively.  No socket is opened by this module.
 collection's `resourcetype`, `displayname`, component set, ctag and
 sync token, and for Depth 1 each object's href, `getetag`, content type
 and length.  `mkcalendar` creates collection metadata (201) and is 405
-if it exists.  `report` handles `calendar-query` (all objects with
-`calendar-data`) and `sync-collection`: an empty token lists all live
+if it exists.  `report` handles `calendar-query` and `sync-collection`.  A
+`calendar-query` applies the `VEVENT`/`VTODO` component filter and, when
+present, a UTC `time-range`; objects whose recurrence set does not
+overlap are omitted.  `C:expand` (with a range) returns one VCALENDAR
+per object containing one component per instance with `RECURRENCE-ID`,
+`DTSTART`, `DTEND`, summary, location and status.  A malformed or
+reversed range is 400.  `sync-collection`: an empty token lists all live
 objects; `<collection>/<seq>` returns changes after `seq`, with 404
 responses for deletions and a new token.  `delete` on a collection
-removes every object and its metadata.  The request bodies are read
-only for the report kind, displayname and sync token; filters and time
-ranges are not applied yet, and an HTTP front end is still absent.
+removes every object and its metadata.  The request body is read only
+for the report kind, displayname, sync token, component filter, time
+range and expand; PROPPATCH and an HTTP front end are still absent.
 
 ### 8.7 `caldav.m` (client)
 

@@ -11,6 +11,13 @@ include "caldev.m";
 	caldev: Caldev;
 	Store, Entry, Meta: import caldev;
 
+include "icalendar.m";
+	ical: Icalendar;
+	Instance, Cal, Prop: import ical;
+
+tz: Tz;
+Zone: import tz;
+
 include "calsrv.m";
 
 strstr(s, sub: string): int
@@ -231,11 +238,121 @@ parseuint(s: string): (big, int)
 	return (v, 1);
 }
 
+xmlattr(body, tag, name: string): string
+{
+	i := strstr(body, tag);
+	if(i < 0)
+		return "";
+	j := i + len tag;
+	while(j < len body && body[j] != '>')
+		j++;
+	seg := body[i:j];
+	k := strstr(seg, name + "=");
+	if(k < 0)
+		return "";
+	k += len name + 1;
+	if(k < len seg && (seg[k] == '"' || seg[k] == '\'')){
+		q := seg[k];
+		k++;
+		m := k;
+		while(m < len seg && seg[m] != q)
+			m++;
+		return seg[k:m];
+	}
+	m := k;
+	while(m < len seg && seg[m] != ' ' && seg[m] != '/')
+		m++;
+	return seg[k:m];
+}
+
+parseutc(s: string): (big, int)
+{
+	if(s == nil || len s != 16 || s[8] != 'T' || s[15] != 'Z')
+		return (big 0, 0);
+	for(i := 0; i < len s; i++)
+		if(i != 8 && i != 15 && (s[i] < '0' || s[i] > '9'))
+			return (big 0, 0);
+	p := ref Prop("DTSTART", nil, s, nil, 0);
+	(st, err) := ical->parse_stamp(p, tz->utc());
+	if(err != nil)
+		return (big 0, 0);
+	return (st.sec, 1);
+}
+
+hascomp(cal: ref Cal, comp: string): int
+{
+	if(cal == nil || cal.root == nil)
+		return 0;
+	for(l := cal.root.kids; l != nil; l = tl l)
+		if((hd l).name == comp)
+			return 1;
+	return 0;
+}
+
+utcstamp(sec: big): string
+{
+	(c, err) := tz->utc().utc2local(sec);
+	if(err != nil)
+		return "";
+	pad := "";
+	if(c.mo < 10)
+		pad = "0";
+	mo := pad + string c.mo;
+	pad = "";
+	if(c.d < 10)
+		pad = "0";
+	d := pad + string c.d;
+	pad = "";
+	if(c.h < 10)
+		pad = "0";
+	h := pad + string c.h;
+	pad = "";
+	if(c.mi < 10)
+		pad = "0";
+	mi := pad + string c.mi;
+	pad = "";
+	if(c.s < 10)
+		pad = "0";
+	ss := pad + string c.s;
+	return string c.y + mo + d + "T" + h + mi + ss + "Z";
+}
+
+expandeddata(insts: array of ref Instance, comp: string): string
+{
+	out := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//limbo-caldav//EN\r\n";
+	for(i := 0; i < len insts; i++){
+		x := insts[i];
+		out += "BEGIN:" + comp + "\r\n";
+		out += "UID:" + x.uid + "\r\n";
+		out += "RECURRENCE-ID:" + utcstamp(x.start) + "\r\n";
+		out += "DTSTART:" + utcstamp(x.start) + "\r\n";
+		out += "DTEND:" + utcstamp(x.end) + "\r\n";
+		if(x.summary != "")
+			out += "SUMMARY:" + x.summary + "\r\n";
+		if(x.location != "")
+			out += "LOCATION:" + x.location + "\r\n";
+		if(x.status != "")
+			out += "STATUS:" + x.status + "\r\n";
+		out += "END:" + comp + "\r\n";
+	}
+	return out + "END:VCALENDAR\r\n";
+}
+
+objdataresp(coll: string, e: ref Entry, data: string): string
+{
+	return "<D:response><D:href>" + xescp(objhref(coll, e)) + "</D:href>" +
+		"<D:propstat><D:prop><D:getetag>" + xescp(e.etag) + "</D:getetag>" +
+		"<C:calendar-data>" + xescp(data) + "</C:calendar-data>" +
+		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+}
+
 open(root, base: string): (ref Server, string)
 {
 	sys = load Sys Sys->PATH;
 	caldev = load Caldev Caldev->PATH;
-	if(sys == nil || caldev == nil)
+	ical = load Icalendar Icalendar->PATH;
+	tz = load Tz Tz->PATH;
+	if(sys == nil || caldev == nil || ical == nil || tz == nil)
 		return (nil, "calsrv: missing module");
 	st: ref Store;
 	err: string;
@@ -405,12 +522,51 @@ Server.report(s: self ref Server, user, path: string,
 		return syncop(s, coll, bs);
 	if(strstr(bs, "calendar-query") < 0)
 		return resp(403, nil, nil, nil);
+	return queryop(s, coll, bs);
+}
+
+queryop(s: ref Server, coll, req: string): ref Response
+{
+	comp := "VEVENT";
+	if(strstr(req, "VTODO") >= 0)
+		comp = "VTODO";
+	hasrange := strstr(req, "time-range") >= 0;
+	start, end: big;
+	if(hasrange){
+		ss := xmlattr(req, "time-range", "start");
+		ee := xmlattr(req, "time-range", "end");
+		sok, eok: int;
+		(start, sok) = parseutc(ss);
+		(end, eok) = parseutc(ee);
+		if(!sok || !eok || end <= start)
+			return resp(400, nil, nil, nil);
+	}
+	expand := strstr(req, "expand") >= 0;
+	if(expand && !hasrange)
+		return resp(400, nil, nil, nil);
 	(es, lerr) := caldev->ls(s.store, coll);
 	if(lerr != nil)
 		return resp(500, nil, nil, nil);
 	out := xmlhead();
-	for(i := 0; i < len es; i++)
-		out += objresp(coll, es[i], 1, s);
+	for(i := 0; i < len es; i++){
+		e := es[i];
+		(data, rerr) := caldev->read(s.store, coll, e.uid);
+		if(rerr != nil)
+			continue;
+		(cal, perr) := ical->parse(data);
+		if(perr != nil || !hascomp(cal, comp))
+			continue;
+		if(hasrange){
+			(ins, xerr) := ical->expand(cal, tz->utc(), start, end, 10000);
+			if(xerr != nil || len ins == 0)
+				continue;
+			if(expand)
+				out += objdataresp(coll, e, expandeddata(ins, comp));
+			else
+				out += objresp(coll, e, 1, s);
+		}else
+			out += objresp(coll, e, 1, s);
+	}
 	out += "</D:multistatus>";
 	return xmlresp(207, out);
 }

@@ -149,6 +149,43 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(string r.body, "u2.ics") >= 0, "report query href");
 	t.assert(strstr(string r.body, "UID:u2") >= 0, "report query data");
 
+	# calendar-query applies the component filter and time range.
+	r1 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:r1\r\n"+
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260101T090000Z\r\n"+
+		"DTEND:20260101T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n"+
+		"SUMMARY:Repeat\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	r2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:r2\r\n"+
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260201T090000Z\r\n"+
+		"DTEND:20260201T100000Z\r\nSUMMARY:Later\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	r = s.put("local", "/calendars/local/cal/r1.ics", array of byte r1, "", "*");
+	t.asserteq(r.status, 201, "r1 create");
+	r = s.put("local", "/calendars/local/cal/r2.ics", array of byte r2, "", "*");
+	t.asserteq(r.status, 201, "r2 create");
+
+	qrange := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20260102T000000Z\" end=\"20260103T000000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qrange);
+	t.asserteq(r.status, 207, "range query status");
+	t.assert(strstr(string r.body, "r1.ics") >= 0, "range query includes recurrence");
+	t.assert(strstr(string r.body, "r2.ics") < 0, "range query excludes later");
+	t.assert(strstr(string r.body, "u2.ics") < 0, "range query excludes other dates");
+
+	qexpand := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20260101T000000Z\" end=\"20260104T000000Z\"/></C:comp-filter></C:comp-filter></C:filter><C:expand start=\"20260101T000000Z\" end=\"20260104T000000Z\"/></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qexpand);
+	t.asserteq(r.status, 207, "expand query status");
+	t.asserteq(countsub(string r.body, "RECURRENCE-ID"), 3, "expand recurrence ids");
+	t.assert(strstr(string r.body, "RRULE") < 0, "expand drops rule");
+	t.assert(strstr(string r.body, "r1.ics") >= 0, "expand keeps href");
+
+	qtodo := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VTODO\"/></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qtodo);
+	t.asserteq(r.status, 207, "todo query status");
+	t.assert(strstr(string r.body, "u2.ics") < 0, "todo query excludes events");
+
+	qbad := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"2026-01-01\" end=\"2026-01-02\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qbad);
+	t.asserteq(r.status, 400, "bad time range");
+
 	# sync-collection: initial token, then delta add and delete.
 	req := "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
 	r = s.report("local", "/calendars/local/cal/", array of byte req);
@@ -204,6 +241,15 @@ strstr(s, sub: string): int
 		if(s[i:i+len sub] == sub)
 			return i;
 	return -1;
+}
+
+countsub(s, sub: string): int
+{
+	n := 0;
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			n++;
+	return n;
 }
 
 finish(t: ref Testing->T)
