@@ -630,6 +630,102 @@ Plain HTTP is allowed only for diagnostics without authentication
 plain-HTTP password login, including on loopback; Basic is accepted
 only inside TLS.
 
+### 5.5 Front end over `calsrv` (design; no networking code yet)
+
+`calsrv` is the method layer and opens no socket.  `httpd` is the only
+code that reads a network fd; it is not written yet.  This section fixes
+its contract so the eventual code has no choices left.
+
+**Request parsing.**
+
+- HTTP/1.1; HTTP/1.0 only with `Connection: close`.  Request line at
+  most 8 KiB; method and target are validated tokens, with no spaces or
+  control characters in the target.  The path is percent-decoded once
+  for routing; hrefs in responses are re-encoded by `calsrv`.
+- At most 16 KiB of headers and 64 header fields; names are
+  case-insensitive; obs-fold and NUL are rejected; duplicate
+  `Content-Length` and `Content-Length` with `Transfer-Encoding` are
+  400.  Chunked bodies are decoded with a 1 KiB chunk-extension cap;
+  the decoded size obeys the per-method cap below.
+- `Expect: 100-continue` gets an interim 100 before the body;
+  anything else is 417.  `OPTIONS *` is allowed.
+- Body caps before allocation: `PROPFIND`, `PROPPATCH`, `REPORT`,
+  `MKCALENDAR` 1 MiB; `PUT` 10 MiB; 413 above.  A `PUT` must carry
+  `Content-Type: text/calendar` (parameters allowed) or is 415.  XML
+  methods accept `application/xml` or `text/xml`; a missing type is
+  read, not guessed.  `GET`, `HEAD` and `DELETE` bodies are ignored.
+- `Depth` on `PROPFIND` is 0 or 1; infinity is 403 and anything else
+  400.  `REPORT` is Depth 1 or absent; `sync-level` must be 1, otherwise
+  403 with `supported-report`.
+- Keep-alive: at most 100 requests and 30 s idle per connection; every
+  response has `Content-Length`, `Date`, `Server: limbo-caldav` and
+  `Connection`.  `HEAD` calls `calsrv.get` and drops the body.  An
+  unknown method is 405 with `Allow`; a method on the wrong resource is
+  405 or 404 as in §6.2, never 500.
+
+**Routing.**
+
+| request | calsrv |
+|---|---|
+| `OPTIONS *` or any path | `options` |
+| `GET`/`HEAD` `/calendars/.../*.ics` | `get`; collection GET is 405 |
+| `PUT` object | `put`, passing `If-Match`/`If-None-Match` |
+| `DELETE` object or collection | `delete`, passing `If-Match` |
+| `PROPFIND` | `propfind(depth)`; the requested prop set is fixed for now |
+| `PROPPATCH` | `proppatch` |
+| `REPORT` | `report` (`calendar-query`, `sync-collection`; others 403) |
+| `MKCALENDAR` | `mkcalendar`; `MKCOL` is 405 |
+
+`calsrv` returns status, headers and a body with no reason phrase; the
+front end maps status to the standard reason, passes `ETag`,
+`Content-Type`, `Allow`, `DAV` and `MS-Author-Via`, and supplies a
+short text/plain body when the layer returned none.  A 207 is already
+XML and must keep `application/xml; charset=utf-8`.
+
+**Auth binding to ACLs.**
+
+- Every path except `/.well-known/caldav` and `OPTIONS *` requires
+  authentication.  Missing or bad credentials get 401 with
+  `WWW-Authenticate: Basic realm="limbo-caldav"`.  Basic is accepted
+  only inside TLS (§5.4); there is no plaintext login, cookie session or
+  server-side Digest challenge (the client's Digest support in §8.7 is
+  for other servers).  The password is checked through the local
+  `authsrv`/keyfs path in §6.7; `httpd` stores and logs neither the
+  header nor the body.
+- The verified name is passed as `user` to every `calsrv` call.  The
+  HTTP URL is `/calendars/<authuser>/<collection>/...`; the front end
+  maps that to `/calendars/local/<collection>/...` before calling
+  `calsrv`, because the store is single-user.  A path whose user segment
+  is not the authenticated name is 404, not a redirect.
+- `calsrv` then applies `store/acl`: absent file means an authenticated
+  user has no collection access; a grant is `<user> <collection> r|rw`.
+  Read methods need `r`, writes `w`, and collection creation needs `w`
+  on the collection; `ctl` is not exposed over HTTP.  A refused
+  collection is 403, an unknown one 404.  `/.well-known/caldav`
+  redirects unauthenticated; `OPTIONS *` advertises the methods without
+  data access.
+- Pre-auth and per-source connection caps and the auth rate limit are
+  the ones in §5.3 and §6.7; a failed authentication does not reveal
+  whether the user or the password was wrong.
+
+**TLS.**
+
+- The listener wraps each accepted fd with `Tls->server` before parsing
+  any HTTP byte: `tls/cert.pem`, `tls/key.pem`, TLS 1.3 only as in §5.4,
+  ALPN `http/1.1` only, no HTTP/2.  `checkserver` refuses a
+  bad pair at startup; `ctl tls reload` affects new connections only.
+  The handshake has the watchdog deadline; data after it is not parsed.
+- No plaintext listener exists in `calsrv`; tests call the module
+  directly, and a loopback HTTP listener is only a future `-A`
+  diagnostic with no credentials and read-only methods.
+
+**Lifecycle and tests.**  `calsrv` gains the listener and request loop;
+the existing module tests stay socket-free.  A later `t/httpd_test.b`
+will open a loopback socket only inside the test harness, exercise
+request limits, Basic + `store/acl`, and TLS with the test CA already
+used by the client tests; nothing listens in production until that
+code exists.
+
 ---
 
 ## 6. The CalDAV/WebDAV server (`calsrv`)
@@ -793,9 +889,10 @@ return 403 with `<D:supported-report/>`; they are not advertised in
 - **ctag** = `"<collection>-<seq>"` where `seq` is the highest global
   sequence affecting the collection (object or metadata).  A client
   that sees the same ctag can skip the query.
-- **sync-token** = `http://limbo-caldav/sync/<collection>/<seq>`.
-  Opaque to clients; our client parses it for tests.  `seq` is the
-  global sequence at the time of the response.
+- **sync-token** = `<collection>/<seq>`.  Opaque to clients; our client
+  parses the final number for tests.  `seq` is the global sequence at
+  the time of the response.  A future front end may wrap it in an
+  absolute URL without changing the value.
 - **Initial token**: a `sync-collection` with no token returns all
   current objects and a token at the current `seq`.
 - **Deletions**: a `del` record after the token yields a 404 response
@@ -1242,7 +1339,8 @@ an external compaction is seen.  `delete` on a collection
 removes every object and its metadata.  The request body is read only
 for the report kind, displayname, sync token, component filter, time
 range, expand and PROPPATCH properties; an HTTP front end is still
-absent.
+absent.  The front end that will call these methods, including request
+limits, Basic auth to `store/acl`, and TLS, is specified in §5.5.
 
 ### 8.7 `caldav.m` (client)
 
