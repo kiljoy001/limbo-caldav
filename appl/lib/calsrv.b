@@ -973,6 +973,40 @@ frontauth(srv: ref Server, acl: ref Acl,
 	return ref Front(srv, acl, authcheck);
 }
 
+lfront: ref Front;
+
+listenfront(r: ref Httpd->Request): ref Httpd->Response
+{
+	if(lfront == nil)
+		return statusresp(500, "Server error\n");
+	return lfront.serve(r);
+}
+
+listen(ac: Sys->Connection, root, base, authsrvaddr,
+       certfile, keyfile, alpn: string, handshake: int): string
+{
+	if(httpd == nil){
+		httpd = load Httpd Httpd->PATH;
+		if(httpd == nil)
+			return "calsrv: can't load Httpd";
+	}
+	(srv, se) := open(root, base);
+	if(srv == nil)
+		return se;
+	(a, ae) := loadacl(root);
+	if(ae != nil)
+		return ae;
+	f := frontauth(srv, a, authsrvaddr);
+	if(f == nil || f.verify == nil)
+		return "calsrv: no authsrv verifier";
+	(conf, ce) := httpd->tlsload(certfile, keyfile, alpn);
+	if(conf == nil)
+		return ce;
+	conf.handshake = handshake;
+	lfront = f;
+	return httpd->accepttls(ac, conf, listenfront, nil);
+}
+
 reqhdr(r: ref Httpd->Request, name: string): string
 {
 	want := lower(name);

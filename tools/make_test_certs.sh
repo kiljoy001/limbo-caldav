@@ -41,6 +41,11 @@ cat /home/scott/Repo/limbo-caldav/.scratch/pem/leaf-cert.pem \
     /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
 	> /home/scott/Repo/limbo-caldav/.scratch/pem/chain.pem
 
+# the CA in DER, for a client trust store
+openssl x509 -in /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.pem \
+	-outform DER \
+	-out /home/scott/Repo/limbo-caldav/.scratch/pem/ca-cert.der
+
 # an independent P-256 pair, for a key that is not the chain's
 openssl ecparam -name prime256v1 -genkey -noout \
 	-out /home/scott/Repo/limbo-caldav/.scratch/pem/other-sec1.pem

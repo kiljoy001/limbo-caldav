@@ -56,4 +56,9 @@ Calsrv: module
 		   verify: ref fn(user, pass: string): int): ref Front;
 	frontauth:	fn(srv: ref Server, acl: ref Acl,
 			   authsrvaddr: string): ref Front;
+
+	# Start a TLS listener on an announced connection: store, ACL,
+	# authsrv and PEM loading, then Httpd.accepttls.
+	listen:	fn(ac: Sys->Connection, root, base, authsrvaddr,
+		   certfile, keyfile, alpn: string, handshake: int): string;
 };
