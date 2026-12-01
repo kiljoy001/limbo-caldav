@@ -990,10 +990,19 @@ readable(user: string, path: big): int
 	t := qtype(path);
 	i := qa(path);
 	case t {
-	Qobj or Qetag or Qmeta or Qlock =>
+	Qobj or Qetag =>
+		if(i >= len objs || objs[i] == nil)
+			return 0;
+		return canreadcoll(user, objs[i].collection);
+	Qmeta =>
 		if(i >= len colls)
 			return 0;
 		return canreadcoll(user, colls[i]);
+	Qlock =>
+		j := qb(path);
+		if(j >= len colls)
+			return 0;
+		return canreadcoll(user, colls[j]);
 	Qtaskobj or Qtasketag =>
 		if(i >= len todos || todos[i] == nil)
 			return 0;
@@ -1010,10 +1019,15 @@ writable(user: string, path: big): int
 	t := qtype(path);
 	i := qa(path);
 	case t {
-	Qobj or Qlock =>
-		if(i >= len colls)
+	Qobj =>
+		if(i >= len objs || objs[i] == nil)
 			return 0;
-		return canwritecoll(user, colls[i]);
+		return canwritecoll(user, objs[i].collection);
+	Qlock =>
+		j := qb(path);
+		if(j >= len colls)
+			return 0;
+		return canwritecoll(user, colls[j]);
 	Qtaskobj =>
 		if(i >= len todos || todos[i] == nil)
 			return 0;
