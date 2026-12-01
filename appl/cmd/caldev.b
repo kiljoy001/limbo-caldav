@@ -25,6 +25,14 @@ include "caldev.m";
 	caldev: Caldev;
 	Store, Entry: import caldev;
 
+include "caldav.m";
+	caldav: Caldav;
+	Client, Collection, Cred: import caldav;
+
+include "calsync.m";
+	calsync: Calsync;
+	Sync, Result: import calsync;
+
 Caldevcmd: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
 };
@@ -36,10 +44,19 @@ objs: array of ref Entry;
 todos: array of ref Entry;
 vers: int;
 
+Link: adt {
+	name, coll, url: string;
+	user, pass: string;
+};
+
+links: array of ref Link;
+lastsync: string;
+lasterr: string;
+
 Qroot, Qctl, Qstatus, Qcalendar, Qindex, Qcalstatus, Qcalendars,
 Quser, Qcolldir, Qobj, Qetag, Qdaydir, Qdayfile, Qdayjson, Qrangedir,
 Qrangefile, Qtasksdir, Qtaskindex, Qtaskdate, Qtaskobjdir, Qtaskobj,
-Qtasketag: con iota;
+Qtasketag, Qconfig: con iota;
 
 qpath(typ, a, b: int): big
 {
@@ -141,7 +158,7 @@ rebuild()
 
 usage()
 {
-	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-T YYYY-MM-DD]\n");
+	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-f links] [-T YYYY-MM-DD]\n");
 	raise "fail:usage";
 }
 
@@ -159,13 +176,15 @@ init(nil: ref Draw->Context, args: list of string)
 	root := "/usr/inferno/calendar";
 	mountpt := "/mnt/cal";
 	today := "";
+	linksfile := "";
 	arg->init(args);
-	arg->setusage("caldev [-D] [-r root] [-m mount] [-T date]");
+	arg->setusage("caldev [-D] [-r root] [-m mount] [-f links] [-T date]");
 	while((o := arg->opt()) != 0)
 		case o {
 		'D' => styxservers->traceset(1);
 		'r' => root = arg->earg();
 		'm' => mountpt = arg->earg();
+		'f' => linksfile = arg->earg();
 		'T' => today = arg->earg();
 		* => usage();
 		}
@@ -181,6 +200,15 @@ init(nil: ref Draw->Context, args: list of string)
 	if(today != "")
 		if((err = caldev->setday(store, today)) != nil)
 			raise "fail:" + err;
+	if(linksfile != ""){
+		terr := readlinks(linksfile);
+		if(terr != nil)
+			raise "fail:" + terr;
+		caldav = load Caldav Caldav->PATH;
+		calsync = load Calsync Calsync->PATH;
+		if(caldav == nil || calsync == nil)
+			raise "fail:load sync";
+	}
 
 	colls = caldev->collections(store);
 	for(i := 0; i < len colls; i++){
@@ -364,6 +392,7 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		case name {
 		"ctl" => return dirgen(qpath(Qctl,0,0));
 		"status" => return dirgen(qpath(Qstatus,0,0));
+		"config" => return dirgen(qpath(Qconfig,0,0));
 		"calendar" => return dirgen(qpath(Qcalendar,0,0));
 		"calendar.status" => return dirgen(qpath(Qcalstatus,0,0));
 		"calendars" => return dirgen(qpath(Qcalendars,0,0));
@@ -436,6 +465,7 @@ dirgen(path: big): (ref Sys->Dir, string)
 	Qroot => isdir = 1; mode = 8r555;
 	Qctl => name = "ctl"; mode = 8r666;
 	Qstatus => name = "status";
+	Qconfig => name = "config";
 	Qcalendar => name = "calendar"; isdir = 1; mode = 8r555;
 	Qindex => name = "index";
 	Qcalstatus => name = "calendar.status";
@@ -511,6 +541,162 @@ commit(c: ref Fid): string
 	return nil;
 }
 
+slurp(path: string): (array of byte, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	(ok, d) := sys->fstat(fd);
+	if(ok < 0)
+		return (nil, sys->sprint("%r"));
+	buf := array[int d.length + 1] of byte;
+	n := 0;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		if(n == len buf){
+			nb := array[len buf * 2] of byte;
+			nb[0:] = buf;
+			buf = nb;
+		}
+	}
+	return (buf[0:n], nil);
+}
+
+appendlink(a: array of ref Link, l: ref Link): array of ref Link
+{
+	n := array[len a + 1] of ref Link;
+	n[0:] = a;
+	n[len a] = l;
+	return n;
+}
+
+# Lines: <name> <collection> <url> [<user> <pass>].  Blank lines and
+# lines starting with # are skipped.  The file is not in the store.
+readlinks(path: string): string
+{
+	(data, err) := slurp(path);
+	if(err != nil)
+		return "links: " + err;
+	(_, lines) := sys->tokenize(string data, "\n");
+	for(; lines != nil; lines = tl lines){
+		line := hd lines;
+		if(len line == 0 || line[0] == '#')
+			continue;
+		f := split(line);
+		if(len f == 0)
+			continue;
+		if(len f < 3)
+			return "links: bad line: " + line;
+		if(!validname(f[0]) || !validname(f[1]))
+			return "links: bad name: " + line;
+		l := ref Link(f[0], f[1], f[2], "", "");
+		if(len f >= 5){
+			l.user = f[3];
+			l.pass = f[4];
+		}
+		links = appendlink(links, l);
+	}
+	if(len links == 0)
+		return "links: no links in " + path;
+	return nil;
+}
+
+configtext(): array of byte
+{
+	s := "root " + store.root + "\n";
+	for(i := 0; i < len colls; i++)
+		s += "collection " + colls[i] + "\n";
+	for(i = 0; i < len links; i++)
+		s += "link " + links[i].name + " " + links[i].coll + " " +
+			links[i].url + "\n";
+	return array of byte s;
+}
+
+statustext(): array of byte
+{
+	s := "serving " + string len colls + " collections";
+	if(lastsync != "")
+		s += "; " + lastsync;
+	if(lasterr != "")
+		s += "; last error: " + lasterr;
+	return array of byte (s + "\n");
+}
+
+refresh(): string
+{
+	terr := caldev->reload(store);
+	if(terr != nil)
+		return terr;
+	rebuild();
+	return nil;
+}
+
+# With links configured, ctl sync runs the sync layer here; without
+# them it keeps the old request-file behaviour for an external calsync.
+dosync(name: string): string
+{
+	if(len links == 0){
+		ensuredir(store.root + "/sync");
+		fd := sys->create(store.root + "/sync/request", Sys->OWRITE, 8r666);
+		if(fd == nil)
+			return sys->sprint("%r");
+		fd = nil;
+		return nil;
+	}
+	if(caldav == nil || calsync == nil)
+		return "calsync: sync modules are not loaded";
+	summary := "";
+	found := 0;
+	for(i := 0; i < len links; i++){
+		l := links[i];
+		if(name != "" && l.name != name)
+			continue;
+		found++;
+		cl: ref Client;
+		serr: string;
+		(cl, serr) = caldav->open(ref Collection(l.coll, l.url, ""),
+			ref Cred(l.user, l.pass), 30000);
+		if(cl == nil){
+			lasterr = "sync " + l.name + ": " + serr;
+			return lasterr;
+		}
+		sy: ref Sync;
+		(sy, serr) = calsync->open(store, cl, l.name, l.coll);
+		if(sy == nil){
+			lasterr = "sync " + l.name + ": " + serr;
+			return lasterr;
+		}
+		rr: ref Result;
+		(rr, serr) = calsync->run(sy);
+		if(rr == nil){
+			lasterr = "sync " + l.name + ": " + serr;
+			refresh();
+			return lasterr;
+		}
+		if(summary != "")
+			summary += ", ";
+		summary += "sync " + l.name + " pulled=" + string rr.pulled +
+			" pushed=" + string rr.pushed + " deleted=" + string rr.deleted +
+			" removed=" + string rr.removed +
+			" conflicts=" + string rr.conflicts;
+	}
+	if(found == 0){
+		lasterr = "sync: no link " + name;
+		return lasterr;
+	}
+	lastsync = summary;
+	lasterr = "";
+	terr := refresh();
+	if(terr != nil){
+		lasterr = terr;
+		return terr;
+	}
+	return nil;
+}
+
 ctlcmd(s: string): string
 {
 	if(len s > 0 && s[len s-1] == '\n')
@@ -543,13 +729,10 @@ ctlcmd(s: string): string
 			return terr;
 		return nil;
 	"sync" =>
-		# queue a sync request; calsync is external
-		ensuredir(store.root + "/sync");
-		fd := sys->create(store.root + "/sync/request", Sys->OWRITE, 8r666);
-		if(fd == nil)
-			return sys->sprint("%r");
-		fd = nil;
-		return nil;
+		name := "";
+		if(len f > 1)
+			name = f[1];
+		return dosync(name);
 	}
 	return "unknown ctl command";
 }
@@ -729,7 +912,9 @@ readfile(path: big): array of byte
 	t := qtype(path);
 	case t {
 	Qctl => return array of byte "ok\n";
-	Qstatus or Qcalstatus => return array of byte caldev->status(store);
+	Qstatus => return statustext();
+	Qcalstatus => return array of byte caldev->status(store);
+	Qconfig => return configtext();
 	Qindex => return caldev->index(store);
 	Qobj =>
 		i := qa(path);

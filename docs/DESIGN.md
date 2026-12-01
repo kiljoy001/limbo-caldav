@@ -208,8 +208,12 @@ a network listener (`-l tcp!*!564`, authenticated Styx, §3.4).  The
 same navigator, validation and store write path serve both.
 
 `calsync` is never started by `calsrv` (Limbo has no fork/exec,
-`.ref/module/sys.m:121-162`); it is run by `localcron` or by hand.
-`caldev ctl sync` writes a request; `localcron` runs `calsync`.
+`.ref/module/sys.m:121-162`); for unattended sync it is run by
+`localcron` or by hand.  With federation links configured (`caldev -f`),
+an explicit `caldev ctl sync [name]` runs the sync library in the
+`caldev` process: it is an admin action, and the write returns when the
+run finishes.  Without links, `ctl sync` keeps the request-file form
+for an external `calsync`.
 
 ### 3.2 The store is the single source of truth
 
@@ -352,8 +356,9 @@ reload.
 ```
 /mnt/cal/
 	ctl                     read: status; write: server/config/gc verbs
-	status                  one line: serving, collections, last error
-	config                  read-only libtab view
+	status                  one line: serving, collections, last sync
+	                        or last error
+	config                  read-only: root, collections, links (no secrets)
 	calendar/
 		index           Wada tile page (2.1)
 		YYYY-MM-DD      Wada day view (2.2)
@@ -407,9 +412,17 @@ the federation client never does.  Locks live in
 `store/locks/<collection>/<uid>` with `pid time`; a lock older than
 10 minutes is broken and logged, as with the store lock.
 
-`ctl sync [name]` writes a request (it does not start a process);
-`localcron` runs `calsync` and clears it.  This keeps import/federation
-out of `calsrv` and `caldev`.
+`ctl sync [name]` runs the configured link (or every link) through
+`calsync` and returns when it is done; a failure is the write's error
+and appears in `status`.  With no links it writes `sync/request`
+instead, and `localcron` runs `calsync` and clears it.  The links file
+is given by `-f`, one line per link:
+`<name> <collection> <url> [<user> <pass>]`.  It lives outside the
+store (mode 600 in tests) so the store and `config` never hold a
+secret; production reads credentials from factotum when that path is
+built.  An in-process ctl sync blocks the server for that one request;
+it is admin-initiated, and the scheduled path stays a separate
+process.
 
 `day/` and `range/` are JSON, one object with `instances`; a
 multi-day event appears on every day it overlaps in `day/<date>`.
@@ -424,9 +437,12 @@ committed on clunk through `Caldev.write`; `Remove` calls
 `Caldev.remove`.  Writes are whole objects, validated by the store; an
 object whose UID does not match its filename is refused on clunk.  Raw
 objects are also served under `tasks/objects/` when they hold a VTODO.
+`config` lists the store root, collections and links without
+credentials.  `status` is the server's line (never the Wada subtitle).
 `ctl` reads `ok` and accepts `reload`, `compact`, `gc [grace]` and
-`sync` (create `sync/request` for calsync); `status`, `collections`,
-`listen`, `key`, `tls reload` remain planned.
+`sync [name]` (run the link, or write `sync/request` when no links are
+configured); `collections`, `listen`, `key`, `tls reload` remain
+planned.
 
 ---
 
@@ -1738,10 +1754,11 @@ for them; `caldev_test` does this for the mounted Styx server.
 passes.  `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
 and store under `/tmp/opencode`, creates the fixture calendars (one
-for the client tests, one for sync), runs `limbtest` on
-`/t/caldav_test.dis` and `/t/calsync_test.dis`, and stops Radicale; it
-removes only its own temporary directory and the config file inside
-the emu root.  The calsrv auth
+for the client tests, one for sync), writes the client config and the
+`-f` links file, then runs `limbtest` on `/t/caldav_test.dis`,
+`/t/calsync_test.dis` and `/t/caldevsync_test.dis`, and stops
+Radicale; it removes only its own temporary directory and the config
+files inside the emu root.  The calsrv auth
 tests start `keyfs` (with a test master key) and `authsrv` in the
 test root, create the `test` account with `auth/passwd`, and point
 calsrv at `/mnt/authsrv`.  keyfs is not extended.  No `proto=pass`

@@ -28,7 +28,7 @@ cleanup()
 	fi
 	if [ -n "$clean" ]; then
 		rm -rf "$tmp"
-		rm -f "$root/tmp/opencode/caldav.conf"
+		rm -f "$root/tmp/opencode/caldav.conf" "$root/tmp/opencode/sync.links"
 	fi
 }
 trap cleanup EXIT INT TERM
@@ -161,21 +161,28 @@ sync_url=http://127.0.0.1:$port/$user/sync/
 user=$user
 pass=$pass
 EOF
+cat > "$root/tmp/opencode/sync.links" <<EOF
+rad sync http://127.0.0.1:$port/$user/sync/ $user $pass
+EOF
 
-cp "$repo/module/caldav.m" "$repo/module/calsync.m" "$root/module/"
+cp "$repo/module/caldev.m" "$repo/module/caldav.m" "$repo/module/calsync.m" "$root/module/"
 
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldav.dis" \
 	"$repo/appl/lib/caldav.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/calsync.dis" \
 	"$repo/appl/lib/calsync.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/caldev.dis" \
+	"$repo/appl/cmd/caldev.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/caldav_test.dis" \
 	"$repo/t/caldav_test.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/caldevsync_test.dis" \
+	"$repo/t/caldevsync_test.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/calsync_test.dis" \
 	"$repo/t/calsync_test.b"
 
 log=$tmp/tests.log
 set +e
-"$root/emu" -r "$root" /dis/sh.dis -c '/dis/limbtest.dis /t/caldav_test.dis /t/calsync_test.dis' \
+"$root/emu" -r "$root" /dis/sh.dis -c '/dis/limbtest.dis /t/caldav_test.dis /t/calsync_test.dis /t/caldevsync_test.dis' \
 	> "$log" 2>&1
 status=$?
 set -e
