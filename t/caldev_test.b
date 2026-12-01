@@ -104,6 +104,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(testing == nil || keyring == nil || caldev == nil)
 		raise "fail:load";
 	testing->init();
+	testing->own();
 	root = "/tmp/caldev-tree-" + epoch();
 	st: ref Store;
 	err: string;
@@ -294,6 +295,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(strstr(string data, "08:00  Reloaded") >= 0, "reload picked up u6");
 
 	sys->unmount(nil, "/mnt/cal");
+	testing->reap();
 	finish(t);
 }
 

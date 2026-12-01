@@ -1673,7 +1673,10 @@ build/root/emu -r "$PWD/build/root" /dis/sh.dis -c \
 in `build/root/module`), loads the `.dis`, and exits non-zero on
 failure (`.ref/appl/cmd/limbtest.b:200-260`).  A harmless
 `fs: fsqid: top-bit dev` line is printed by emu.  No host root is
-bound; no path outside this repository is read.
+bound; no path outside this repository is read.  A test that starts a
+server calls `testing->own()` first and `testing->reap()` before its
+summary, so the server's Progs die and `emu` exits instead of waiting
+for them; `caldev_test` does this for the mounted Styx server.
 
 `t/caldav_test.b` needs a server and skips with a line when
 `/tmp/opencode/caldav.conf` is absent, so plain `limbtest /t` still
