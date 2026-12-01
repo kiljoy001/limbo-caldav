@@ -31,11 +31,13 @@ certfile := "/tls/cert.pem";
 keyfile := "/tls/key.pem";
 alpn := "http/1.1";
 handshake := 0;
+cfgpath := "";
 
 usage()
 {
-	sys->fprint(stderr, "usage: calsrv [-r root] [-u base] [-a addr] " +
-		"[-m authsrv] [-c cert] [-k key] [-A alpn] [-t seconds]\n");
+	sys->fprint(stderr, "usage: calsrv [-f config] [-r root] [-u base] " +
+		"[-a addr] [-m authsrv] [-c cert] [-k key] [-A alpn] " +
+		"[-t seconds]\n");
 	raise "fail:usage";
 }
 
@@ -66,6 +68,7 @@ init(nil: ref Draw->Context, args: list of string)
 		'k' => keyfile = arg->arg();
 		'A' => alpn = arg->arg();
 		't' => handshake = int arg->arg();
+		'f' => cfgpath = arg->arg();
 		* => usage();
 		}
 	if(arg->argv() != nil)
@@ -73,8 +76,18 @@ init(nil: ref Draw->Context, args: list of string)
 	if(root == nil || base == nil || addr == nil || authaddr == nil ||
 	   certfile == nil || keyfile == nil || alpn == nil)
 		usage();
-	(e, laddr) := calsrv->servetls(addr, root, base, authaddr, certfile,
-		keyfile, alpn, handshake);
+	e: string;
+	laddr: string;
+	if(cfgpath != ""){
+		(c, ce) := calsrv->config(cfgpath);
+		if(c == nil){
+			sys->fprint(stderr, "calsrv: %s\n", ce);
+			raise "fail:config";
+		}
+		(e, laddr) = calsrv->servetlsconfig(c);
+	}else
+		(e, laddr) = calsrv->servetls(addr, root, base, authaddr,
+			certfile, keyfile, alpn, handshake);
 	if(e != nil){
 		sys->fprint(stderr, "calsrv: %s\n", e);
 		raise "fail:listen";

@@ -62,6 +62,14 @@ Calsrv: module
 	servetls:	fn(addr, root, base, authsrvaddr,
 			   certfile, keyfile, alpn: string, handshake: int):
 				(string, string);
+	# A listener's startup values, from a config file or flags.
+	Config: adt {
+		addr, root, base, authsrv:	string;
+		certfile, keyfile, alpn:	string;
+		handshake:	int;
+	};
+	config:	fn(path: string): (ref Config, string);
+	servetlsconfig:	fn(c: ref Config): (string, string);
 	# hang up the listeners started by servetls
 	stoptls:	fn();
 };

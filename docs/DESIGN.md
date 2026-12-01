@@ -814,17 +814,36 @@ and a key that is not the chain's are errors.  Tests are in
 tree.
 
 **Lifecycle and tests.**  `appl/cmd/calsrv.b` is the entry point: it
-calls `Calsrv.servetls` with the address (`-a`), store root (`-r`),
-base URL (`-u`), authsrv address (`-m`), the certificate and key files
-(`-c`, `-k`), ALPN (`-A`) and the handshake deadline (`-t`), then
-sleeps.  `servetls` announces and returns the local address for tests;
-`stoptls` hangs up the listeners it started.  The existing method tests
-stay socket-free.
-`t/calsrvlisten_test.b` opens loopback only inside the test: the client
-verifies the server against the test CA installed in `/lib/certs`, a
-removed CA fails, plain HTTP on the TLS port gets no HTTP response, and
-a silent peer is ended by the watchdog.  `t/httpd_test.b` covers the
-same accept path with a non-verifying client (test only).
+loads a config file (`-f`), or takes the individual flags: address
+(`-a`), store root (`-r`), base URL (`-u`), authsrv address (`-m`), the
+certificate and key files (`-c`, `-k`), ALPN (`-A`) and the handshake
+deadline (`-t`), then sleeps.  The config file is `root/calsrv.config`:
+
+```
+root /store
+base https://calendar.example
+listen tcp!*!5232
+cert tls/cert.pem
+key tls/key.pem
+authsrv /mnt/authsrv
+alpn http/1.1
+handshake 10
+```
+
+A relative cert or key is under `root`; unknown keys, a line without a
+value and an empty required value are errors.  `servetls` announces and
+returns the local address for tests; `stoptls` hangs up the listeners
+it started.  The existing method tests stay socket-free.
+`t/calsrvlisten_test.b` opens loopback only inside the test.  It writes
+a config file, starts through `Calsrv.config`/`servetlsconfig`, and
+sends a full CalDAV sequence on one CA-verified TLS connection:
+PROPFIND Depth 0 and 1, REPORT calendar-query, PUT create with
+`If-None-Match: *`, PUT replace with `If-Match`, GET, DELETE with
+`If-Match` and a final 404.  Only the first request carries Basic; the
+rest are served as the session user.  The same test covers a removed
+CA, plain HTTP on the TLS port, the handshake watchdog and the reload.
+`t/httpd_test.b` covers the accept path with a non-verifying client
+(test only).
 
 ---
 
@@ -1444,6 +1463,13 @@ Calsrv: module
 	servetls:	fn(addr, root, base, authsrvaddr,
 			   certfile, keyfile, alpn: string, handshake: int):
 				(string, string);
+	Config: adt {
+		addr, root, base, authsrv:	string;
+		certfile, keyfile, alpn:	string;
+		handshake:	int;
+	};
+	config:	fn(path: string): (ref Config, string);
+	servetlsconfig:	fn(c: ref Config): (string, string);
 	# hang up the listeners started by servetls
 	stoptls:	fn();
 }

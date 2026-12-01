@@ -19,6 +19,7 @@ include "caldev.m";
 
 include "calsrv.m";
 	calsrv: Calsrv;
+	Config: import calsrv;
 
 include "tls.m";
 	tls: TLS;
@@ -188,6 +189,25 @@ tlsdial(addr, name: string): (ref Conn, string)
 	return tls->client(fd, cfg);
 }
 
+reqconn(c: ref Conn, q: string): string
+{
+	if(c.write(array of byte q, len q) != len q)
+		return "";
+	return readconn(c);
+}
+
+etagof(resp: string): string
+{
+	i := strstr(resp, "ETag: ");
+	if(i < 0)
+		return "";
+	i += len "ETag: ";
+	j := i;
+	while(j < len resp && resp[j] != '\r' && resp[j] != '\n')
+		j++;
+	return resp[i:j];
+}
+
 readstr(fd: ref Sys->FD, c: chan of string)
 {
 	buf := array[512] of byte;
@@ -280,6 +300,17 @@ init(nil: ref Draw->Context, nil: list of string)
 	copyfile("/lib/testdata/tls/leaf-key.pem", tlsdir + "/key.pem");
 	writefile(root + "/config", array of byte "tlsgen 1\n");
 
+	cfgpath := root + "/calsrv.config";
+	cfgtxt := "root " + root + "\n" +
+		"base https://127.0.0.1\n" +
+		"listen tcp!127.0.0.1!0\n" +
+		"cert tls/cert.pem\n" +
+		"key tls/key.pem\n" +
+		"authsrv " + adir + "\n" +
+		"alpn http/1.1\n" +
+		"handshake 2\n";
+	writefile(cfgpath, array of byte cfgtxt);
+
 	capath := "/lib/certs/limbo-test-ca.der";
 	ca := readfile(capath);
 	t.assert(ca != nil, "test CA installed");
@@ -287,10 +318,16 @@ init(nil: ref Draw->Context, nil: list of string)
 		raise "fail:no test CA";
 
 	laddr: string;
-	(e, laddr) = calsrv->servetls("tcp!127.0.0.1!0", root,
-		"https://127.0.0.1", adir, tlsdir + "/cert.pem",
-		tlsdir + "/key.pem", "http/1.1", 2);
-	t.assert(e == nil && laddr != nil, "servetls: " + e);
+	(cfg, ce) := calsrv->config(cfgpath);
+	t.assert(cfg != nil && ce == nil, "config: " + ce);
+	if(cfg == nil){
+		calsrv->stoptls();
+		testing->reap();
+		finish(t);
+		return;
+	}
+	(e, laddr) = calsrv->servetlsconfig(cfg);
+	t.assert(e == nil && laddr != nil, "servetlsconfig: " + e);
 	if(e != nil || laddr == nil)
 		raise "fail:servetls";
 
@@ -307,6 +344,66 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(strstr(gr, "HTTP/1.1 200 OK\r\n") == 0, "tls get 200");
 		t.assert(strstr(gr, "UID:a") > 0, "tls body");
 		gc.close();
+	}
+
+	# A real CalDAV sequence on one CA-verified TLS connection.  Only
+	# the first request carries Basic; the rest use the session user.
+	(sc, sce) := tlsdial(laddr, "limbo-test-leaf");
+	t.assert(sc != nil, "sequence handshake: " + sce);
+	if(sc != nil){
+		pf0 := "PROPFIND /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" +
+			"Authorization: Basic YW5uOnNlY3JldA==\r\n" +
+			"Depth: 0\r\nContent-Length: 0\r\n\r\n";
+		sr := reqconn(sc, pf0);
+		t.assert(strstr(sr, "HTTP/1.1 207 Multi-Status\r\n") == 0,
+			"sequence propfind 0");
+		pf1 := "PROPFIND /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" +
+			"Depth: 1\r\nContent-Length: 0\r\n\r\n";
+		sr = reqconn(sc, pf1);
+		t.assert(strstr(sr, "HTTP/1.1 207 Multi-Status\r\n") == 0,
+			"sequence propfind 1");
+		t.assert(strstr(sr, "a.ics") > 0, "sequence depth 1 lists");
+		rep := "<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"/></C:comp-filter></C:filter></C:calendar-query>";
+		repq := "REPORT /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" +
+			"Content-Type: application/xml\r\nContent-Length: " +
+			string len rep + "\r\n\r\n" + rep;
+		sr = reqconn(sc, repq);
+		t.assert(strstr(sr, "HTTP/1.1 207 Multi-Status\r\n") == 0,
+			"sequence report");
+		t.assert(strstr(sr, "UID:a") > 0, "sequence report data");
+		bod := string event("b", "Made");
+		put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" +
+			"If-None-Match: *\r\nContent-Length: " + string len bod +
+			"\r\n\r\n" + bod;
+		sr = reqconn(sc, put);
+		t.assert(strstr(sr, "HTTP/1.1 201 Created\r\n") == 0,
+			"sequence put create");
+		et := etagof(sr);
+		t.assert(et != "", "sequence create etag");
+		bod2 := string event("b", "Changed");
+		put2 := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" +
+			"If-Match: " + et + "\r\nContent-Length: " + string len bod2 +
+			"\r\n\r\n" + bod2;
+		sr = reqconn(sc, put2);
+		t.assert(strstr(sr, "HTTP/1.1 204 No Content\r\n") == 0,
+			"sequence put if-match");
+		et2 := etagof(sr);
+		t.assert(et2 != "", "sequence replace etag");
+		getq := "GET /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n\r\n";
+		sr = reqconn(sc, getq);
+		t.assert(strstr(sr, "HTTP/1.1 200 OK\r\n") == 0,
+			"sequence get");
+		t.assert(strstr(sr, "UID:b") > 0 && strstr(sr, "Changed") > 0,
+			"sequence get body");
+		delq := "DELETE /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" +
+			"If-Match: " + et2 + "\r\n\r\n";
+		sr = reqconn(sc, delq);
+		t.assert(strstr(sr, "HTTP/1.1 204 No Content\r\n") == 0,
+			"sequence delete");
+		sr = reqconn(sc, getq);
+		t.assert(strstr(sr, "HTTP/1.1 404 Not Found\r\n") == 0,
+			"sequence deleted get");
+		sc.close();
 	}
 
 	# plain HTTP on the TLS port gets no HTTP response
@@ -366,9 +463,22 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 
 	# a silent client is ended by the handshake watchdog
-	(wse, waddr) := calsrv->servetls("tcp!127.0.0.1!0", root,
-		"https://127.0.0.1", adir, tlsdir + "/cert.pem",
-		tlsdir + "/key.pem", "http/1.1", 1);
+	wcfgpath := root + "/calsrv-watch.config";
+	wcfgtxt := "root " + root + "\n" +
+		"base https://127.0.0.1\n" +
+		"listen tcp!127.0.0.1!0\n" +
+		"cert tls/cert.pem\n" +
+		"key tls/key.pem\n" +
+		"authsrv " + adir + "\n" +
+		"alpn http/1.1\n" +
+		"handshake 1\n";
+	writefile(wcfgpath, array of byte wcfgtxt);
+	(wcfg, wce) := calsrv->config(wcfgpath);
+	t.assert(wcfg != nil && wce == nil, "watchdog config: " + wce);
+	wse: string;
+	waddr: string;
+	if(wcfg != nil)
+		(wse, waddr) = calsrv->servetlsconfig(wcfg);
 	t.assert(wse == nil && waddr != nil, "watchdog servetls: " + wse);
 	if(wse == nil && waddr != nil){
 		(dok, wdc) := sys->dial("tcp!" + waddr, nil);

@@ -1043,6 +1043,78 @@ stoptls()
 			sys->fprint((hd lastacs).cfd, "hangup");
 }
 
+trim(s: string): string
+{
+	i := 0;
+	while(i < len s && (s[i] == ' ' || s[i] == '\t' ||
+	      s[i] == '\r' || s[i] == '\n'))
+		i++;
+	j := len s;
+	while(j > i && (s[j-1] == ' ' || s[j-1] == '\t' ||
+	      s[j-1] == '\r' || s[j-1] == '\n'))
+		j--;
+	return s[i:j];
+}
+
+isabs(s: string): int
+{
+	return s != nil && len s > 0 && s[0] == '/';
+}
+
+config(path: string): (ref Config, string)
+{
+	if(sys == nil){
+		sys = load Sys Sys->PATH;
+		if(sys == nil)
+			return (nil, "calsrv: no Sys");
+	}
+	(data, e) := readall(path);
+	if(e != nil)
+		return (nil, "config: " + path + ": " + e);
+	c := ref Config("tcp!*!5232", "/", "https://localhost:5232",
+		"/mnt/authsrv", "tls/cert.pem", "tls/key.pem", "http/1.1", 0);
+	(nl, lines) := sys->tokenize(string data, "\n");
+	line := 0;
+	for(; lines != nil; lines = tl lines){
+		line++;
+		l := trim(hd lines);
+		if(l == "" || l[0] == '#')
+			continue;
+		(nf, f) := sys->tokenize(l, " \t");
+		if(nf < 2)
+			return (nil, sys->sprint("config: line %d: no value", line));
+		key := hd f;
+		val := trim(l[len key:]);
+		case key {
+		"root" => c.root = val;
+		"base" => c.base = val;
+		"listen" => c.addr = val;
+		"authsrv" => c.authsrv = val;
+		"cert" => c.certfile = val;
+		"key" => c.keyfile = val;
+		"alpn" => c.alpn = val;
+		"handshake" => c.handshake = atoi(val);
+		* => return (nil, sys->sprint("config: line %d: unknown %s",
+			line, key));
+		}
+	}
+	if(c.root == "" || c.addr == "" || c.authsrv == "" || c.alpn == "")
+		return (nil, "config: a required value is empty");
+	if(!isabs(c.certfile))
+		c.certfile = c.root + "/" + c.certfile;
+	if(!isabs(c.keyfile))
+		c.keyfile = c.root + "/" + c.keyfile;
+	return (c, nil);
+}
+
+servetlsconfig(c: ref Config): (string, string)
+{
+	if(c == nil)
+		return ("calsrv: no config", nil);
+	return servetls(c.addr, c.root, c.base, c.authsrv, c.certfile,
+		c.keyfile, c.alpn, c.handshake);
+}
+
 Reloadms: con 1000;
 
 tlsgenof(root: string): int
