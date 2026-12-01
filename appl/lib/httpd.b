@@ -326,3 +326,35 @@ render(r: ref Response): array of byte
 		out += string body;
 	return array of byte out;
 }
+
+bodycap(method: string): int
+{
+	case method {
+	"PUT" => return 10*1024*1024;
+	"PROPFIND" or "PROPPATCH" or "REPORT" or "MKCALENDAR" =>
+		return 1024*1024;
+	}
+	return 0;
+}
+
+checklength(method: string, n: int): int
+{
+	cap := bodycap(method);
+	if(cap > 0 && n > cap)
+		return 413;
+	return 0;
+}
+
+keepalive(version, connection: string, used, max: int): int
+{
+	if(used >= max)
+		return 0;
+	c := lower(connection);
+	if(strstr(c, "close") >= 0)
+		return 0;
+	if(version == "HTTP/1.1")
+		return 1;
+	if(version == "HTTP/1.0" && strstr(c, "keep-alive") >= 0)
+		return 1;
+	return 0;
+}

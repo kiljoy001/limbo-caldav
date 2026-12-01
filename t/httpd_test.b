@@ -113,6 +113,19 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(out, "HTTP/1.1 404 Gone\r\n") == 0, "render custom reason");
 	t.assert(strstr(out, "X-Test: 1\r\n") > 0, "render header");
 
+	t.asserteq(httpd->bodycap("PUT"), 10*1024*1024, "put cap");
+	t.asserteq(httpd->bodycap("REPORT"), 1024*1024, "report cap");
+	t.asserteq(httpd->bodycap("GET"), 0, "get cap");
+	t.asserteq(httpd->checklength("PUT", 10*1024*1024), 0, "put at cap");
+	t.asserteq(httpd->checklength("PUT", 10*1024*1024+1), 413, "put over cap");
+	t.asserteq(httpd->checklength("REPORT", 1024*1024+1), 413, "xml over cap");
+	t.asserteq(httpd->checklength("GET", 100), 0, "get body ignored");
+	t.asserteq(httpd->keepalive("HTTP/1.1", "", 0, 100), 1, "1.1 keepalive");
+	t.asserteq(httpd->keepalive("HTTP/1.1", "close", 0, 100), 0, "close header");
+	t.asserteq(httpd->keepalive("HTTP/1.0", "", 0, 100), 0, "1.0 default close");
+	t.asserteq(httpd->keepalive("HTTP/1.0", "keep-alive", 0, 100), 1, "1.0 keepalive");
+	t.asserteq(httpd->keepalive("HTTP/1.1", "", 100, 100), 0, "max requests");
+
 	finish(t);
 }
 

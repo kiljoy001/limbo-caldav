@@ -579,7 +579,10 @@ The wire layer is implemented: `parse` reads one request (request line,
 headers, Content-Length or chunked body) and returns the bytes consumed,
 so pipelined requests can be split; `render` writes the status, headers,
 `Server: limbo-caldav` and `Content-Length`.  Limits are enforced before
-allocation.  `serve` and the listener are the next slice.
+allocation.  `bodycap` (PUT 10 MiB, XML methods 1 MiB), `checklength`
+(0 or 413) and `keepalive` (HTTP/1.1 default, close, HTTP/1.0
+keep-alive, request cap) are pure helpers for the serve loop.  `serve`
+and the listener are the next slice.
 
 Request rules:
 
