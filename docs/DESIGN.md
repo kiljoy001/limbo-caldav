@@ -379,7 +379,15 @@ reload.
 ```
 
 `calendars/` is the raw store, one file per object, named by the
-percent-encoded UID.  `calendar/` is the Wada view, generated from the
+percent-encoded UID.  Each collection also has `.meta`: the
+`displayname` (the collection name by default), `components`
+(`VEVENT,VTODO` by default), and `description`, `color`, `order` and
+`timezone` when set.  `collections/<collection>` is the same text, one
+file per collection; a collection with metadata and no objects is
+listed.  `<uid>.lock` is created `OEXCL` with `pid time`, may be
+written and is removed by the conditional writer; it is backed by
+`store/locks/<collection>/<uid>` and is advisory to the store lock, not
+a substitute for it.  `calendar/` is the Wada view, generated from the
 configured display collections; it contains only `index` and date
 files.  A family calendar is one collection or a configured union of
 collections for the display set.

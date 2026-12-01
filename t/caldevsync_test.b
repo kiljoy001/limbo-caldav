@@ -15,7 +15,7 @@ include "testing.m";
 
 include "caldev.m";
 	caldev: Caldev;
-	Store: import caldev;
+	Store, Meta: import caldev;
 
 include "caldav.m";
 	caldav: Caldav;
@@ -184,6 +184,9 @@ init(nil: ref Draw->Context, nil: list of string)
 	(st, serr) = caldev->initstore(root);
 	if(st == nil)
 		raise "fail:store:" + serr;
+	serr = caldev->setmeta(st, "sync", ref Meta("Family", "test", "#336699", "7", "", nil));
+	if(serr != nil)
+		raise "fail:meta:" + serr;
 
 	cmd := load Cmd "/dis/caldev.dis";
 	if(cmd == nil)
@@ -206,6 +209,39 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(strstr(string data, "serving") == 0, "status is server status");
 		t.assert(strstr(string data, "collections") >= 0, "status counts collections");
 	}
+
+	# Collection metadata: the collections mirror and .meta.
+	names := dirnames("/mnt/cal/collections");
+	t.assert(hasname(names, "sync"), "collections lists sync");
+	(data, err) = readpath("/mnt/cal/collections/sync");
+	t.assert(err == nil, "read collections/sync: " + err);
+	if(data != nil){
+		mt := string data;
+		t.assert(strstr(mt, "displayname=Family") >= 0, "mirror displayname");
+		t.assert(strstr(mt, "components=VEVENT,VTODO") >= 0, "mirror components");
+	}
+	(data, err) = readpath("/mnt/cal/calendars/local/sync/.meta");
+	t.assert(err == nil, "read .meta: " + err);
+	if(data != nil)
+		t.assert(strstr(string data, "displayname=Family") >= 0, ".meta displayname");
+
+	# Conditional write lock: OEXCL create, read, remove.
+	lpath := "/mnt/cal/calendars/local/sync/tree1.lock";
+	fd := sys->create(lpath, Sys->OWRITE, 8r666);
+	t.assert(fd != nil, "create lock: " + sys->sprint("%r"));
+	if(fd != nil){
+		sys->write(fd, array of byte "pid 1\n", 6);
+		fd = nil;
+	}
+	(data, err) = readpath(lpath);
+	t.assert(err == nil && data != nil && len data > 0, "read lock");
+	fd = sys->create(lpath, Sys->OWRITE|Sys->OEXCL, 8r666);
+	t.assert(fd == nil, "lock is exclusive");
+	fd = nil;
+	r := sys->remove(lpath);
+	t.assert(r >= 0, "remove lock: " + sys->sprint("%r"));
+	(data, err) = readpath(lpath);
+	t.assert(data == nil, "lock gone");
 
 	# ctl sync pulls the seeded remote object into the tree.
 	serr = ctl("sync");
@@ -242,6 +278,38 @@ init(nil: ref Draw->Context, nil: list of string)
 	sys->unmount(nil, "/mnt/cal");
 	testing->reap();
 	finish(t);
+}
+
+dirnames(path: string): array of string
+{
+	a: array of string;
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	for(;;){
+		(n, ds) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++)
+			a = addname(a, ds[i].name);
+	}
+	return a;
+}
+
+addname(a: array of string, s: string): array of string
+{
+	n := array[len a + 1] of string;
+	n[0:] = a;
+	n[len a] = s;
+	return n;
+}
+
+hasname(a: array of string, s: string): int
+{
+	for(i := 0; i < len a; i++)
+		if(a[i] == s)
+			return 1;
+	return 0;
 }
 
 finish(t: ref Testing->T)

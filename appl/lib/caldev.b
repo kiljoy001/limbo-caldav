@@ -58,12 +58,23 @@ setday(s: ref Store, day: string): string
 
 collections(s: ref Store): array of string
 {
+	# Objects make a collection, and so does metadata: an empty
+	# collection created by setmeta is still a collection.
 	a := readdirnames(s.st.root + "/objects");
-	# keep only valid collection names, sorted
+	b := readdirnames(s.st.root + "/collections");
 	n: array of string;
 	for(i := 0; i < len a; i++)
 		if(validname(a[i]))
 			n = addstr(n, a[i]);
+	for(i = 0; i < len b; i++)
+		if(validname(b[i])){
+			found := 0;
+			for(j := 0; j < len n; j++)
+				if(n[j] == b[i])
+					found = 1;
+			if(!found)
+				n = addstr(n, b[i]);
+		}
 	for(i = 0; i < len n; i++)
 		for(j := i+1; j < len n; j++)
 			if(n[j] < n[i]){

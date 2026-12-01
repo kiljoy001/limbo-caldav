@@ -23,7 +23,7 @@ include "styxservers.m";
 
 include "caldev.m";
 	caldev: Caldev;
-	Store, Entry: import caldev;
+	Store, Entry, Meta: import caldev;
 
 include "caldav.m";
 	caldav: Caldav;
@@ -49,14 +49,19 @@ Link: adt {
 	user, pass: string;
 };
 
+Lockent: adt {
+	coll, uid: string;
+};
+
 links: array of ref Link;
+locks: array of ref Lockent;
 lastsync: string;
 lasterr: string;
 
 Qroot, Qctl, Qstatus, Qcalendar, Qindex, Qcalstatus, Qcalendars,
 Quser, Qcolldir, Qobj, Qetag, Qdaydir, Qdayfile, Qdayjson, Qrangedir,
 Qrangefile, Qtasksdir, Qtaskindex, Qtaskdate, Qtaskobjdir, Qtaskobj,
-Qtasketag, Qconfig: con iota;
+Qtasketag, Qconfig, Qcollections, Qcollmeta, Qmeta, Qlock: con iota;
 
 qpath(typ, a, b: int): big
 {
@@ -135,6 +140,93 @@ validname(s: string): int
 	return 1;
 }
 
+dirnames(path: string): array of string
+{
+	a: array of string;
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	for(;;){
+		(n, ds) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++)
+			a = appendstr(a, ds[i].name);
+	}
+	return a;
+}
+
+lockpath(coll, uid: string): string
+{
+	return store.root + "/locks/" + coll + "/" + uid;
+}
+
+appendlock(coll, uid: string): int
+{
+	locks = appendlockent(locks, ref Lockent(coll, uid));
+	return len locks - 1;
+}
+
+appendlockent(a: array of ref Lockent, l: ref Lockent): array of ref Lockent
+{
+	n := array[len a + 1] of ref Lockent;
+	n[0:] = a;
+	n[len a] = l;
+	return n;
+}
+
+findlock(coll, uid: string): int
+{
+	for(i := 0; i < len locks; i++)
+		if(locks[i] != nil && locks[i].coll == coll && locks[i].uid == uid)
+			return i;
+	return -1;
+}
+
+metatext(coll: string): array of byte
+{
+	m: ref Meta;
+	(m, nil) = caldev->meta(store, coll);
+	if(m == nil)
+		m = ref Meta(coll, "", "", "", "", nil);
+	dn := m.displayname;
+	if(dn == nil || dn == "")
+		dn = coll;
+	cs := "VEVENT,VTODO";
+	if(m.comps != nil){
+		cs = "";
+		for(l := m.comps; l != nil; l = tl l){
+			if(cs != "")
+				cs += ",";
+			cs += hd l;
+		}
+	}
+	s := "displayname=" + dn + "\ncomponents=" + cs + "\n";
+	if(m.description != nil && m.description != "")
+		s += "description=" + m.description + "\n";
+	if(m.color != nil && m.color != "")
+		s += "color=" + m.color + "\n";
+	if(m.order != nil && m.order != "")
+		s += "order=" + m.order + "\n";
+	if(m.timezone != nil && m.timezone != "")
+		s += "timezone=" + m.timezone + "\n";
+	return array of byte s;
+}
+
+nowstr(): string
+{
+	fd := sys->open("/dev/time", Sys->OREAD);
+	if(fd == nil)
+		return "0";
+	buf := array[64] of byte;
+	n := sys->read(fd, buf, len buf);
+	s := string buf[0:n];
+	for(i := 0; i < len s; i++)
+		if(s[i] < '0' || s[i] > '9')
+			return s[0:i];
+	return s;
+}
+
 rebuild()
 {
 	colls = caldev->collections(store);
@@ -154,6 +246,13 @@ rebuild()
 				todos = appendobj(todos, objs[j]);
 				break;
 			}
+	locks = nil;
+	for(i = 0; i < len colls; i++){
+		names := dirnames(store.root + "/locks/" + colls[i]);
+		for(j := 0; j < len names; j++)
+			if(validname(names[j]))
+				locks = appendlockent(locks, ref Lockent(colls[i], names[j]));
+	}
 }
 
 usage()
@@ -300,6 +399,7 @@ navigator(navops: chan of ref Navop)
 				ents = appendq(ents, qpath(Qdaydir,0,0));
 				ents = appendq(ents, qpath(Qrangedir,0,0));
 				ents = appendq(ents, qpath(Qtasksdir,0,0));
+				ents = appendq(ents, qpath(Qcollections,0,0));
 			Qcalendar =>
 				ents = appendq(ents, qpath(Qindex,0,0));
 				# date entries are generated on demand; list a year
@@ -312,9 +412,16 @@ navigator(navops: chan of ref Navop)
 			Quser =>
 				for(i := 0; i < len colls; i++)
 					ents = appendq(ents, qpath(Qcolldir, i, 0));
+			Qcollections =>
+				for(i := 0; i < len colls; i++)
+					ents = appendq(ents, qpath(Qcollmeta, i, 0));
 			Qcolldir =>
 				ci := qa(n.path);
-				for(i := 0; i < len objs; i++)
+				ents = appendq(ents, qpath(Qmeta, ci, 0));
+				for(i := 0; i < len locks; i++)
+					if(locks[i] != nil && locks[i].coll == colls[ci])
+						ents = appendq(ents, qpath(Qlock, i, ci));
+				for(i = 0; i < len objs; i++)
 					if(objs[i] != nil && objs[i].collection == colls[ci]){
 						ents = appendq(ents, qpath(Qobj, i, 0));
 						ents = appendq(ents, qpath(Qetag, i, 0));
@@ -380,7 +487,11 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		case t {
 		Qroot => return dirgen(parent);
 		Qcalendar or Qcalendars or Qdaydir or Qrangedir => return dirgen(qpath(Qroot,0,0));
+		Qcollections => return dirgen(qpath(Qroot,0,0));
 		Qcolldir or Quser => return dirgen(qpath(Qcalendars,0,0));
+		Qcollmeta => return dirgen(qpath(Qcollections,0,0));
+		Qmeta => return dirgen(qpath(Qcolldir, qa(parent), 0));
+		Qlock => return dirgen(qpath(Qcolldir, qb(parent), 0));
 		Qindex or Qcalstatus => return dirgen(qpath(Qcalendar,0,0));
 		Qobj or Qetag => return dirgen(qpath(Qcolldir, qa(parent), 0));
 		Qdayfile => return dirgen(qpath(Qroot,0,0));
@@ -399,6 +510,7 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		"day" => return dirgen(qpath(Qdaydir,0,0));
 		"range" => return dirgen(qpath(Qrangedir,0,0));
 		"tasks" => return dirgen(qpath(Qtasksdir,0,0));
+		"collections" => return dirgen(qpath(Qcollections,0,0));
 		}
 	Qcalendar =>
 		if(name == "index")
@@ -406,6 +518,10 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 		d := daynum(name);
 		if(d >= 0)
 			return dirgen(qpath(Qdayfile, d, 0));
+	Qcollections =>
+		for(i := 0; i < len colls; i++)
+			if(name == colls[i])
+				return dirgen(qpath(Qcollmeta, i, 0));
 	Qcalendars =>
 		if(name == "local")
 			return dirgen(qpath(Quser,0,0));
@@ -415,7 +531,16 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 				return dirgen(qpath(Qcolldir, i, 0));
 	Qcolldir =>
 		ci := qa(parent);
-		for(i := 0; i < len objs; i++)
+		if(ci >= len colls)
+			return (nil, Enotfound);
+		i: int;
+		if(name == ".meta")
+			return dirgen(qpath(Qmeta, ci, 0));
+		for(i = 0; i < len locks; i++)
+			if(locks[i] != nil && locks[i].coll == colls[ci] &&
+			   name == locks[i].uid + ".lock")
+				return dirgen(qpath(Qlock, i, ci));
+		for(i = 0; i < len objs; i++)
 			if(objs[i] != nil && objs[i].collection == colls[ci]){
 				if(name == objs[i].uid + ".ics")
 					return dirgen(qpath(Qobj, i, 0));
@@ -466,6 +591,18 @@ dirgen(path: big): (ref Sys->Dir, string)
 	Qctl => name = "ctl"; mode = 8r666;
 	Qstatus => name = "status";
 	Qconfig => name = "config";
+	Qcollections => name = "collections"; isdir = 1; mode = 8r555;
+	Qcollmeta =>
+		i := qa(path);
+		if(i >= len colls)
+			return (nil, Enotfound);
+		name = colls[i]; mode = 8r444;
+	Qmeta => name = ".meta";
+	Qlock =>
+		i := qa(path);
+		if(i >= len locks || locks[i] == nil)
+			return (nil, Enotfound);
+		name = locks[i].uid + ".lock"; mode = 8r666;
 	Qcalendar => name = "calendar"; isdir = 1; mode = 8r555;
 	Qindex => name = "index";
 	Qcalstatus => name = "calendar.status";
@@ -772,18 +909,53 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
-			if((gm.perm & Sys->DMDIR) || !issuffix(gm.name, ".ics")){
+			ci := qa(c.path);
+			if(ci >= len colls){
+				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+				continue;
+			}
+			if(gm.perm & Sys->DMDIR){
+				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
+				continue;
+			}
+			# <uid>.lock is the OEXCL conditional-write lock.
+			if(issuffix(gm.name, ".lock")){
+				uid := gm.name[0:len gm.name-5];
+				if(!validname(uid)){
+					srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
+					continue;
+				}
+				ensuredir(store.root + "/locks");
+				ensuredir(store.root + "/locks/" + colls[ci]);
+				path := lockpath(colls[ci], uid);
+				if(sys->open(path, Sys->OREAD) != nil){
+					srv.reply(ref Rmsg.Error(gm.tag, Eexists));
+					continue;
+				}
+				fd := sys->create(path, Sys->OWRITE|Sys->OEXCL, 8r666);
+				if(fd == nil){
+					srv.reply(ref Rmsg.Error(gm.tag, Eexists));
+					continue;
+				}
+				content := string sys->pctl(0, nil) + " " + nowstr() + "\n";
+				sys->write(fd, array of byte content, len content);
+				fd = nil;
+				idx := appendlock(colls[ci], uid);
+				q := qpath(Qlock, idx, ci);
+				c.path = q;
+				c.qtype = Sys->QTFILE;
+				c.data = nil;
+				c.open(Sys->OWRITE, Sys->Qid(q, 0, Sys->QTFILE));
+				srv.reply(ref Rmsg.Create(gm.tag, Sys->Qid(q, 0, Sys->QTFILE), srv.iounit()));
+				continue;
+			}
+			if(!issuffix(gm.name, ".ics")){
 				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
 				continue;
 			}
 			uid := gm.name[0:len gm.name-4];
 			if(!validname(uid)){
 				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
-				continue;
-			}
-			ci := qa(c.path);
-			if(ci >= len colls){
-				srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
 				continue;
 			}
 			exists := 0;
@@ -814,7 +986,7 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				continue;
 			}
 			t := qtype(c.path);
-			if(omode != Sys->OREAD && t != Qctl && t != Qobj){
+			if(omode != Sys->OREAD && t != Qctl && t != Qobj && t != Qlock){
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
@@ -867,6 +1039,23 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.reply(ref Rmsg.Write(gm.tag, len gm.data));
 				continue;
 			}
+			if(t == Qlock){
+				i := qa(c.path);
+				if(i >= len locks || locks[i] == nil){
+					srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+					continue;
+				}
+				fd := sys->open(lockpath(locks[i].coll, locks[i].uid),
+					Sys->OWRITE|Sys->OTRUNC);
+				if(fd == nil){
+					srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+					continue;
+				}
+				sys->write(fd, gm.data, len gm.data);
+				fd = nil;
+				srv.reply(ref Rmsg.Write(gm.tag, len gm.data));
+				continue;
+			}
 			if(t != Qobj){
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
@@ -882,7 +1071,22 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 			srv.reply(ref Rmsg.Write(gm.tag, len gm.data));
 		Remove =>
 			c := srv.getfid(gm.fid);
-			if(c == nil || qtype(c.path) != Qobj){
+			if(c == nil){
+				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
+				continue;
+			}
+			if(qtype(c.path) == Qlock){
+				i := qa(c.path);
+				if(i >= len locks || locks[i] == nil){
+					srv.reply(ref Rmsg.Error(gm.tag, Enotfound));
+					continue;
+				}
+				sys->remove(lockpath(locks[i].coll, locks[i].uid));
+				locks[i] = nil;
+				srv.reply(ref Rmsg.Remove(gm.tag));
+				continue;
+			}
+			if(qtype(c.path) != Qobj){
 				srv.reply(ref Rmsg.Error(gm.tag, Eperm));
 				continue;
 			}
@@ -915,6 +1119,19 @@ readfile(path: big): array of byte
 	Qstatus => return statustext();
 	Qcalstatus => return array of byte caldev->status(store);
 	Qconfig => return configtext();
+	Qcollmeta or Qmeta =>
+		i := qa(path);
+		if(i >= len colls)
+			return nil;
+		return metatext(colls[i]);
+	Qlock =>
+		i := qa(path);
+		if(i >= len locks || locks[i] == nil)
+			return nil;
+		(data, err) := slurp(lockpath(locks[i].coll, locks[i].uid));
+		if(err != nil)
+			return nil;
+		return data;
 	Qindex => return caldev->index(store);
 	Qobj =>
 		i := qa(path);
