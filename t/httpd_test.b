@@ -1,0 +1,131 @@
+implement HttpdTest;
+
+# HTTP wire format: parse one request and render one response, no socket.
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "testing.m";
+	testing: Testing;
+	T: import testing;
+
+include "httpd.m";
+	httpd: Httpd;
+	Request, Response, Header, Limits: import httpd;
+
+HttpdTest: module {
+	init: fn(ctxt: ref Draw->Context, args: list of string);
+};
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+init(nil: ref Draw->Context, nil: list of string)
+{
+	sys = load Sys Sys->PATH;
+	testing = load Testing Testing->PATH;
+	httpd = load Httpd Httpd->PATH;
+	if(testing == nil || httpd == nil)
+		raise "fail:load";
+	testing->init();
+	t := testing->newT("httpd wire");
+
+	get := "GET /calendars/local/cal/ HTTP/1.1\r\nHost: x\r\nDepth: 1\r\n\r\n";
+	req: ref Request;
+	used: int;
+	err: string;
+	(req, used, err) = httpd->parse(array of byte get, nil);
+	t.assert(err == nil, "parse get: " + err);
+	t.asserteq(used, len get, "get consumed");
+	if(req != nil){
+		t.assertseq(req.method, "GET", "method");
+		t.assertseq(req.target, "/calendars/local/cal/", "target");
+		t.assertseq(req.version, "HTTP/1.1", "version");
+	}
+
+	body := "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n";
+	put := "PUT /calendars/local/cal/u1.ics HTTP/1.1\r\nContent-Length: " +
+		string len body + "\r\n\r\n" + body + "NEXT";
+	(req, used, err) = httpd->parse(array of byte put, nil);
+	t.assert(err == nil, "parse put: " + err);
+	t.asserteq(used, len put - 4, "put consumed");
+	if(req != nil)
+		t.assertseq(string req.body, body, "put body");
+
+	chunked := "PUT /calendars/local/cal/u2.ics HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" +
+		"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\nREST";
+	(req, used, err) = httpd->parse(array of byte chunked, nil);
+	t.assert(err == nil, "parse chunked: " + err);
+	if(req != nil)
+		t.assertseq(string req.body, "hello world", "chunked body");
+	t.asserteq(used, len chunked - 4, "chunked consumed");
+
+	lim := ref Limits(100, 20, 4, 8, 100, 30000);
+	dreq: ref Request;
+	dused: int;
+	(dreq, dused, err) = httpd->parse(array of byte get, lim);
+	t.assert(err != nil, "header limit");
+
+	bad := "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx";
+	(dreq, dused, err) = httpd->parse(array of byte bad, nil);
+	t.assert(err != nil, "duplicate content-length");
+
+	bad = "POST / HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx";
+	(dreq, dused, err) = httpd->parse(array of byte bad, nil);
+	t.assert(err != nil, "content-length and transfer-encoding");
+
+	bad = "GET / HTTP/1.1\r\n folded: x\r\n\r\n";
+	(dreq, dused, err) = httpd->parse(array of byte bad, nil);
+	t.assert(err != nil, "obsolete folding");
+
+	bad = "GET / HTTP/2.0\r\n\r\n";
+	(dreq, dused, err) = httpd->parse(array of byte bad, nil);
+	t.assert(err != nil, "bad version");
+
+	bad = "GET / HTTP/1.1\r\n";
+	(dreq, dused, err) = httpd->parse(array of byte bad, nil);
+	t.assert(err != nil, "incomplete headers");
+
+	# render
+	resp := ref Response(200, "", nil, array of byte "hello");
+	out := string httpd->render(resp);
+	t.assert(strstr(out, "HTTP/1.1 200 OK\r\n") == 0, "render status");
+	t.assert(strstr(out, "Server: limbo-caldav\r\n") > 0, "render server");
+	t.assert(strstr(out, "Content-Length: 5\r\n") > 0, "render length");
+	t.assert(strstr(out, "\r\n\r\nhello") > 0, "render body");
+
+	resp = ref Response(204, "", nil, array of byte "ignored");
+	out = string httpd->render(resp);
+	t.assert(strstr(out, "HTTP/1.1 204 No Content\r\n") == 0, "render 204");
+	t.assert(strstr(out, "Content-Length: 0\r\n") > 0, "render 204 length");
+	t.assert(strstr(out, "ignored") < 0, "render 204 body");
+
+	resp = ref Response(404, "Gone", ref Header("X-Test", "1") :: nil,
+		array of byte "no");
+	out = string httpd->render(resp);
+	t.assert(strstr(out, "HTTP/1.1 404 Gone\r\n") == 0, "render custom reason");
+	t.assert(strstr(out, "X-Test: 1\r\n") > 0, "render header");
+
+	finish(t);
+}
+
+finish(t: ref Testing->T)
+{
+	if(testing->done(t)){
+		testing->summary(1, 0, 0);
+		return;
+	}
+	if(t.skipped){
+		testing->summary(0, 0, 1);
+		return;
+	}
+	testing->summary(1, 1, 0);
+	raise "fail:httpd tests failed";
+}

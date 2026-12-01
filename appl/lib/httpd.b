@@ -1,0 +1,328 @@
+implement Httpd;
+
+# HTTP/1.x wire format: one request from a byte buffer and one response
+# back.  No socket is opened here.
+
+include "sys.m";
+	sys: Sys;
+
+include "httpd.m";
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+lower(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		c := int s[i];
+		if(c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		b := array[1] of byte;
+		b[0] = byte c;
+		out += string b;
+	}
+	return out;
+}
+
+# Case-insensitive lookup; request headers keep their original case.
+hdrval(r: ref Request, name: string): string
+{
+	want := lower(name);
+	for(l := r.headers; l != nil; l = tl l)
+		if(lower((hd l).name) == want)
+			return (hd l).value;
+	return nil;
+}
+
+htrim(s: string): string
+{
+	i := 0;
+	while(i < len s && (s[i] == ' ' || s[i] == '\t'))
+		i++;
+	j := len s;
+	while(j > i && (s[j-1] == ' ' || s[j-1] == '\t'))
+		j--;
+	return s[i:j];
+}
+
+token(s: string): int
+{
+	if(len s == 0)
+		return 0;
+	for(i := 0; i < len s; i++)
+		if(s[i] <= ' ' || s[i] >= 127)
+			return 0;
+	return 1;
+}
+
+parse(data: array of byte, lim: ref Limits): (ref Request, int, string)
+{
+	linecap := 8192;
+	hcap := 16384;
+	ncap := 64;
+	bcap := 16*1024*1024;
+	if(lim != nil){
+		if(lim.line > 0)
+			linecap = lim.line;
+		if(lim.headers > 0)
+			hcap = lim.headers;
+		if(lim.nheaders > 0)
+			ncap = lim.nheaders;
+		if(lim.body > 0)
+			bcap = lim.body;
+	}
+	n := len data;
+	# request line
+	le := -1;
+	for(i := 0; i+1 < n; i++)
+		if(data[i] == byte '\r' && data[i+1] == byte '\n'){
+			le = i;
+			break;
+		}
+	if(le < 0)
+		return (nil, 0, "incomplete request line");
+	if(le > linecap)
+		return (nil, 0, "request line too long");
+	line := string data[0:le];
+	sp1 := strstr(line, " ");
+	if(sp1 <= 0)
+		return (nil, 0, "bad request line");
+	sp2 := strstr(line[sp1+1:], " ");
+	if(sp2 < 0)
+		return (nil, 0, "bad request line");
+	sp2 += sp1+1;
+	method := line[0:sp1];
+	target := line[sp1+1:sp2];
+	version := line[sp2+1:];
+	if(!token(method) || !token(target) || target[0] == 0)
+		return (nil, 0, "bad request line");
+	if(version != "HTTP/1.1" && version != "HTTP/1.0")
+		return (nil, 0, "unsupported HTTP version");
+
+	# headers
+	p := le+2;
+	hstart := p;
+	headers: list of ref Header;
+	hcount := 0;
+	hend := -1;
+	while(p < n){
+		e := -1;
+		for(i := p; i+1 < n; i++)
+			if(data[i] == byte '\r' && data[i+1] == byte '\n'){
+				e = i;
+				break;
+			}
+		if(e < 0)
+			return (nil, 0, "incomplete headers");
+		if(e == p){
+			hend = e+2;
+			break;
+		}
+		if(e - p > hcap || e+2 - hstart > hcap)
+			return (nil, 0, "headers too large");
+		if(hcount >= ncap)
+			return (nil, 0, "too many headers");
+		hline := string data[p:e];
+		if(hline[0] == ' ' || hline[0] == '\t')
+			return (nil, 0, "obsolete header folding");
+		c := strstr(hline, ":");
+		if(c <= 0)
+			return (nil, 0, "bad header");
+		for(q := 0; q < len hline; q++)
+			if(int hline[q] == 0)
+				return (nil, 0, "NUL in header");
+		name := hline[0:c];
+		if(!token(name))
+			return (nil, 0, "bad header name");
+		val := htrim(hline[c+1:]);
+		headers = ref Header(name, val) :: headers;
+		hcount++;
+		p = e+2;
+	}
+	if(hend < 0)
+		return (nil, 0, "incomplete headers");
+	if(hend - hstart > hcap)
+		return (nil, 0, "headers too large");
+
+	req := ref Request(method, target, version, headers, nil, "");
+	hdups := 0;
+	cl := -1;
+	te := 0;
+	for(l := req.headers; l != nil; l = tl l){
+		ln := lower((hd l).name);
+		if(ln == "content-length"){
+			hdups++;
+			v := (hd l).value;
+			if(v == "")
+				return (nil, 0, "bad content-length");
+			cl = 0;
+			for(i := 0; i < len v; i++){
+				if(v[i] < '0' || v[i] > '9')
+					return (nil, 0, "bad content-length");
+				cl = cl*10 + int (v[i] - '0');
+			}
+		}
+		if(ln == "transfer-encoding"){
+			te = 1;
+			if(lower((hd l).value) != "chunked")
+				return (nil, 0, "unsupported transfer-encoding");
+		}
+	}
+	if(hdups > 1)
+		return (nil, 0, "duplicate content-length");
+	if(te && cl >= 0)
+		return (nil, 0, "content-length with transfer-encoding");
+
+	body: array of byte;
+	used := hend;
+	if(te){
+		body = nil;
+		p = hend;
+		for(;;){
+			e := -1;
+			for(i := p; i+1 < n; i++)
+				if(data[i] == byte '\r' && data[i+1] == byte '\n'){
+					e = i;
+					break;
+				}
+			if(e < 0)
+				return (nil, 0, "incomplete chunk");
+			sz := string data[p:e];
+			semi := strstr(sz, ";");
+			if(semi >= 0)
+				sz = sz[0:semi];
+			if(len sz > 64)
+				return (nil, 0, "chunk size too long");
+			v := 0;
+			for(q := 0; q < len sz; q++){
+				c := sz[q];
+				d := -1;
+				if(c >= '0' && c <= '9')
+					d = int c - '0';
+				else if(c >= 'a' && c <= 'f')
+					d = int c - 'a' + 10;
+				else if(c >= 'A' && c <= 'F')
+					d = int c - 'A' + 10;
+				if(d < 0)
+					return (nil, 0, "bad chunk size");
+				v = v*16 + d;
+			}
+			p = e+2;
+			if(v == 0){
+				# trailers end at the next blank line
+				for(;;){
+					e = -1;
+					for(i = p; i+1 < n; i++)
+						if(data[i] == byte '\r' && data[i+1] == byte '\n'){
+							e = i;
+							break;
+						}
+					if(e < 0)
+						return (nil, 0, "incomplete trailers");
+					if(e == p)
+						break;
+					p = e+2;
+				}
+				used = p+2;
+				break;
+			}
+			if(v > bcap - len body)
+				return (nil, 0, "body too large");
+			if(p+v+2 > n)
+				return (nil, 0, "incomplete chunk data");
+			chunk := data[p:p+v];
+			nb := array[len body + len chunk] of byte;
+			nb[0:] = body;
+			nb[len body:] = chunk;
+			body = nb;
+			if(data[p+v] != byte '\r' || data[p+v+1] != byte '\n')
+				return (nil, 0, "bad chunk terminator");
+			p += v+2;
+		}
+	}else if(cl >= 0){
+		if(cl > bcap)
+			return (nil, 0, "body too large");
+		if(hend + cl > n)
+			return (nil, 0, "incomplete body");
+		body = data[hend:hend+cl];
+		used = hend + cl;
+	}
+	req.body = body;
+	return (req, used, nil);
+}
+
+reason(status: int): string
+{
+	case status {
+	200 => return "OK";
+	201 => return "Created";
+	204 => return "No Content";
+	207 => return "Multi-Status";
+	301 => return "Moved Permanently";
+	302 => return "Found";
+	304 => return "Not Modified";
+	400 => return "Bad Request";
+	401 => return "Unauthorized";
+	403 => return "Forbidden";
+	404 => return "Not Found";
+	405 => return "Method Not Allowed";
+	409 => return "Conflict";
+	412 => return "Precondition Failed";
+	413 => return "Payload Too Large";
+	415 => return "Unsupported Media Type";
+	417 => return "Expectation Failed";
+	431 => return "Request Header Fields Too Large";
+	500 => return "Internal Server Error";
+	501 => return "Not Implemented";
+	503 => return "Service Unavailable";
+	}
+	return "Status";
+}
+
+badheader(s: string): int
+{
+	for(i := 0; i < len s; i++)
+		if(s[i] == '\r' || s[i] == '\n' || int s[i] == 0)
+			return 1;
+	return 0;
+}
+
+render(r: ref Response): array of byte
+{
+	if(r == nil)
+		return nil;
+	body := r.body;
+	if(r.status == 204 || r.status == 304)
+		body = nil;
+	rs := r.reason;
+	if(rs == "")
+		rs = reason(r.status);
+	out := "HTTP/1.1 " + string r.status + " " + rs + "\r\n";
+	havecl := 0;
+	haveserver := 0;
+	for(l := r.headers; l != nil; l = tl l){
+		h := hd l;
+		if(badheader(h.name) || badheader(h.value))
+			continue;
+		ln := lower(h.name);
+		if(ln == "content-length")
+			havecl = 1;
+		if(ln == "server")
+			haveserver = 1;
+		out += h.name + ": " + h.value + "\r\n";
+	}
+	if(!haveserver)
+		out += "Server: limbo-caldav\r\n";
+	if(!havecl)
+		out += "Content-Length: " + string len body + "\r\n";
+	out += "\r\n";
+	if(body != nil)
+		out += string body;
+	return array of byte out;
+}

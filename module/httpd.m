@@ -1,0 +1,29 @@
+Httpd: module
+{
+	PATH: con "/dis/lib/httpd.dis";
+
+	Header: adt { name, value: string; };
+	Request: adt {
+		method, target, version:	string;
+		headers:	list of ref Header;
+		body:		array of byte;
+		remote:		string;
+	};
+	Response: adt {
+		status:	int;
+		reason:	string;
+		headers:	list of ref Header;
+		body:		array of byte;
+	};
+	Limits: adt {
+		line:	int;		# request line, default 8192
+		headers:	int;		# bytes, default 16384
+		nheaders:	int;		# default 64
+		body:	int;		# default 16 MiB
+		requests:	int;		# per connection, default 100
+		idle:	int;		# ms, default 30000
+	};
+
+	parse:	fn(data: array of byte, l: ref Limits): (ref Request, int, string);
+	render:	fn(r: ref Response): array of byte;
+};

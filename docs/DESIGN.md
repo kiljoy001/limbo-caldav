@@ -569,9 +569,17 @@ Httpd: module
 		requests: int;		# per connection, default 100
 		idle: int;		# ms, default 30000
 	};
+	parse: fn(data: array of byte, l: ref Limits): (ref Request, int, string);
+	render: fn(r: ref Response): array of byte;
 	serve: fn(addr: string, h: ref Handler, l: ref Limits): string;
 }
 ```
+
+The wire layer is implemented: `parse` reads one request (request line,
+headers, Content-Length or chunked body) and returns the bytes consumed,
+so pipelined requests can be split; `render` writes the status, headers,
+`Server: limbo-caldav` and `Content-Length`.  Limits are enforced before
+allocation.  `serve` and the listener are the next slice.
 
 Request rules:
 
@@ -2065,6 +2073,12 @@ delete and a final 404; OPTIONS, MKCALENDAR (201 then 405), PROPFIND
 Depth 0/1 with an ETag, calendar-query with calendar-data, sync tokens
 for an add and a delete, and collection DELETE removing the
 collection.
+
+`t/httpd_test.b` exercises the wire layer: request line/headers, a
+Content-Length body with a pipelined suffix, chunked decoding, duplicate
+Content-Length, Content-Length with Transfer-Encoding, obsolete folding,
+bad version, incomplete headers, header/line limits, and response
+rendering (status, Server, Content-Length, 204 no body).
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
