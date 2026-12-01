@@ -488,11 +488,13 @@ subtitle).
   every collection.  The set is saved in `store/config` and restored
   at startup; only `calendar/`, `calendar.status` and the JSON views
   are filtered, `calendars/` remains the whole store.
-- `listen 9p tcp!127.0.0.1!port`: start a real Styx server on a
-  loopback TCP socket, serving the same tree and writing through the
-  same store.  This is the unauthenticated `-A` test mode; any other
-  host is refused until `styxauth` exists.  The address is saved in
-  `store/config` and the listener is started again at startup.
+- `listen 9p <addr>`: start a real Styx server on a TCP socket,
+  serving the same tree and writing through the same store.  With a key
+  set by `ctl key <path>`, every connection runs Inferno mutual
+  authentication through `styxauth` and any address may be used,
+  including `tcp!*!port`; without a key only `tcp!127.0.0.1!port` is
+  allowed, as the unauthenticated `-A` test mode.  The address is saved
+  in `store/config` and started again at startup.
 - `listen http <addr>`: refused with an explanation.  `.ref` has no
   HTTP server, and `httpd`/`calsrv` (§5, §6) are not built, so there is
   nothing to listen with; the ctl surface says so instead of recording
@@ -1300,23 +1302,22 @@ Styxauth: module
 {
 	PATH: con "/dis/lib/styxauth.dis";
 
-	Handler: adt {
-		# serve one authenticated connection; user is the
-		# authenticated id, or nil under -A
-		serve: fn(fd: ref Sys->FD, user: string): string;
-	};
-
+	# serve one accepted connection; user is the authenticated id, or
+	# nil under auth=0.  It owns fd until it returns.
+	listen:	fn(addr: string,
+		   serve: ref fn(fd: ref Sys->FD, user: string): string): string;
 	init:	fn(keyfile: string, algs: list of string, auth: int): string;
-	listen:	fn(addr: string, h: ref Handler): string;
 }
 ```
 
-`init` loads the server key with `Auth->keyfile`/`Auth->key`; `listen`
-announces, accepts, runs `Auth->server` (`.ref/module/security.m:123`,
-`.ref/appl/lib/auth.b:83`) with `setid` when hostowner, and calls
-`Handler.serve` on the authenticated fd.  The handler gets the
-authenticated user from `/dev/user`; the client's `Tattach.uname` is
-ignored.  `auth=0` is the loopback `-A` test mode.
+`init` loads the server key with `Auth->key` (a path becomes
+`key=<path>`); `listen` announces, accepts, runs `Auth->server`
+(`.ref/module/security.m:123`, `.ref/appl/lib/auth.b:83`) on each
+connection, and calls `serve` with the authenticated fd and id.  The
+client's `Tattach.uname` is not trusted.  `setid=0` is deliberate: the
+single-user store has no per-user file authority to switch to; when
+that exists, `Auth->server` gets `setid=1` and the id from `/dev/user`.
+`auth=0` is the loopback `-A` test mode.
 
 ### 8.11 `caldev9p.m`
 
@@ -1824,7 +1825,11 @@ for them; `caldev_test` does this for the mounted Styx server.
 `/tmp/opencode/caldav.conf` is absent, so plain `limbtest /t` still
 passes.  The ctl listener test dials `tcp!127.0.0.1!15642`, mounts the result
 at `/mnt/calnet`, reads `config` through it, writes `net1.ics` through
-it and reads the object through the local mount.
+it and reads the object through the local mount.  `styxauth_test`
+makes a signer key with `createsignerkey`, authenticates a client and
+checks that a client without a key is refused.  `caldevauth_test`
+starts `caldev`, sets the key and a `tcp!*!15646` listener, then
+authenticates and mounts it.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd

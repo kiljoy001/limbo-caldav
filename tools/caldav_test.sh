@@ -165,10 +165,12 @@ cat > "$root/tmp/opencode/sync.links" <<EOF
 rad sync http://127.0.0.1:$port/$user/sync/ $user $pass
 EOF
 
-cp "$repo/module/caldev.m" "$repo/module/caldav.m" "$repo/module/calsync.m" "$root/module/"
+cp "$repo/module/caldev.m" "$repo/module/caldav.m" "$repo/module/calsync.m" "$repo/module/styxauth.m" "$root/module/"
 
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldev.dis" \
 	"$repo/appl/lib/caldev.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/styxauth.dis" \
+	"$repo/appl/lib/styxauth.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldav.dis" \
 	"$repo/appl/lib/caldav.b"
 "$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/calsync.dis" \

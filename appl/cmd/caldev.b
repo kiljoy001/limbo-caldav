@@ -33,6 +33,9 @@ include "calsync.m";
 	calsync: Calsync;
 	Sync, Result: import calsync;
 
+include "styxauth.m";
+	styxauth: Styxauth;
+
 Caldevcmd: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
 };
@@ -351,7 +354,8 @@ init(nil: ref Draw->Context, args: list of string)
 		raise "fail:load";
 	styx->init();
 	styxservers = load Styxservers Styxservers->PATH;
-	if(styxservers == nil)
+	styxauth = load Styxauth Styxauth->PATH;
+	if(styxservers == nil || styxauth == nil)
 		raise "fail:load";
 	styxservers->init(styx);
 
@@ -1052,45 +1056,46 @@ appendstr(a: array of string, s: string): array of string
 	return n;
 }
 
-# The 9P listener is loopback-only and unauthenticated (-A mode): the
-# authenticated Styx listener is styxauth.m work that is not built.
+loopback(addr: string): int
+{
+	prefix: con "tcp!127.0.0.1!";
+	return len addr > len prefix && addr[0:len prefix] == prefix;
+}
+
+# With a key, styxauth authenticates every connection and any address is
+# allowed; without one only tcp!127.0.0.1! is, in the unauthenticated
+# -A mode.
 start9p(addr: string): string
 {
 	if(listen9p != "")
 		return "listen: already listening on " + listen9p;
-	if(len addr <= len "tcp!127.0.0.1!" ||
-	   addr[0:len "tcp!127.0.0.1!"] != "tcp!127.0.0.1!")
-		return "listen: only tcp!127.0.0.1!port; no authentication for other addresses";
-	(ok, ac) := sys->announce(addr);
-	if(ok < 0)
-		return "listen: announce: " + sys->sprint("%r");
-	spawn accept9p(ac);
+	auth := 0;
+	if(keypath != "")
+		auth = 1;
+	else if(!loopback(addr))
+		return "listen: non-loopback needs a key (ctl key)";
+	terr := styxauth->init(keypath, nil, auth);
+	if(terr != nil)
+		return terr;
+	terr = styxauth->listen(addr, serve9p);
+	if(terr != nil)
+		return terr;
 	listen9p = addr;
-	terr := saveconfig();
+	terr = saveconfig();
 	if(terr != nil)
 		return "config: " + terr;
 	return nil;
 }
 
-accept9p(ac: Sys->Connection)
+serve9p(fd: ref Sys->FD, user: string): string
 {
-	for(;;){
-		(ok, nc) := sys->listen(ac);
-		if(ok < 0)
-			return;
-		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
-		if(fd != nil)
-			spawn serve9p(fd);
-	}
-}
-
-serve9p(fd: ref Sys->FD)
-{
+	user = user;
 	(tchan, srv) := Styxserver.new(fd, Navigator.new(navops), qpath(Qroot, 0, 0));
 	srv.msize = 65536 + Styx->IOHDRSZ;
 	pidc := chan of int;
 	spawn serveloop(tchan, srv, pidc);
 	<-pidc;
+	return nil;
 }
 
 serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
