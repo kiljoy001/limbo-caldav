@@ -488,9 +488,15 @@ subtitle).
   every collection.  The set is saved in `store/config` and restored
   at startup; only `calendar/`, `calendar.status` and the JSON views
   are filtered, `calendars/` remains the whole store.
-- `listen http|9p <addr>`: record the address for the HTTP or 9P
-  listener in `store/config`.  Starting the listener is still
-  `calsrv`/`caldev -l` work.
+- `listen 9p tcp!127.0.0.1!port`: start a real Styx server on a
+  loopback TCP socket, serving the same tree and writing through the
+  same store.  This is the unauthenticated `-A` test mode; any other
+  host is refused until `styxauth` exists.  The address is saved in
+  `store/config` and the listener is started again at startup.
+- `listen http <addr>`: refused with an explanation.  `.ref` has no
+  HTTP server, and `httpd`/`calsrv` (§5, §6) are not built, so there is
+  nothing to listen with; the ctl surface says so instead of recording
+  a listener that does not exist.
 - `key <path>` (no path clears): record a readable server key file;
   the authenticated 9P listener uses it when that listener exists.
 - `tls reload`: re-read `store/tls/cert.pem` and `store/tls/key.pem`,
@@ -1816,7 +1822,11 @@ for them; `caldev_test` does this for the mounted Styx server.
 
 `t/caldav_test.b` needs a server and skips with a line when
 `/tmp/opencode/caldav.conf` is absent, so plain `limbtest /t` still
-passes.  `tools/caldav_test.sh` starts the local Radicale in
+passes.  The ctl listener test dials `tcp!127.0.0.1!15642`, mounts the result
+at `/mnt/calnet`, reads `config` through it, writes `net1.ics` through
+it and reads the object through the local mount.
+
+`tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd
 and store under `/tmp/opencode`, creates the fixture calendars (one
 for the client tests, one for sync), writes the client config and the

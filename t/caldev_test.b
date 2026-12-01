@@ -351,8 +351,35 @@ init(nil: ref Draw->Context, nil: list of string)
 	(data, err) = readpath("/mnt/cal/calendar/2026-01-15");
 	t.assert(data != nil && strstr(string data, "Other") >= 0, "clear shows other");
 	t.assert(ctl("collections nope") != 1, "unknown collection refused");
-	t.assert(ctl("listen http 127.0.0.1:0") == 1, "ctl listen");
+	t.assert(ctl("listen 9p tcp!127.0.0.1!15642") == 1, "ctl listen 9p");
+	t.assert(ctl("listen 9p tcp!0.0.0.0!15642") != 1, "non-loopback refused");
+	t.assert(ctl("listen http 127.0.0.1:0") != 1, "http listener not built");
 	t.assert(ctl("listen bogus 1") != 1, "bad listener refused");
+
+	# The 9P listener serves the same tree over loopback.
+	(dok, dc) := sys->dial("tcp!127.0.0.1!15642", nil);
+	t.assert(dok >= 0, "dial listener: " + sys->sprint("%r"));
+	if(dok >= 0){
+		nfd := sys->open(dc.dir + "/data", Sys->ORDWR);
+		t.assert(nfd != nil, "open listener data: " + sys->sprint("%r"));
+		sys->create("/mnt/calnet", Sys->OREAD, 8r777|Sys->DMDIR);
+		nm := sys->mount(nfd, nil, "/mnt/calnet", Sys->MREPL|Sys->MCREATE, nil);
+		t.assert(nm >= 0, "mount listener: " + sys->sprint("%r"));
+		(data, err) = readpath("/mnt/calnet/config");
+		t.assert(err == nil && data != nil, "read over listener: " + err);
+		if(data != nil)
+			t.assert(strstr(string data, "root " + root) >= 0, "listener config");
+		net1 := ics("net1", "20260123T090000Z", "20260123T100000Z", "Net", "");
+		wfd := sys->create("/mnt/calnet/calendars/local/cal/net1.ics", Sys->OWRITE, 8r666);
+		t.assert(wfd != nil, "net create: " + sys->sprint("%r"));
+		if(wfd != nil){
+			sys->write(wfd, net1, len net1);
+			wfd = nil;
+		}
+		(data, err) = readpath("/mnt/cal/calendars/local/cal/net1.ics");
+		t.assert(err == nil && data != nil, "net write visible locally: " + err);
+		sys->unmount(nil, "/mnt/calnet");
+	}
 
 	keyfile := root + "/testkey";
 	kfd := sys->create(keyfile, Sys->OWRITE, 8r600);
@@ -381,7 +408,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(data != nil){
 		cfg := string data;
 		t.assert(strstr(cfg, "display cal") >= 0, "config display");
-		t.assert(strstr(cfg, "listen http 127.0.0.1:0") >= 0, "config listen");
+		t.assert(strstr(cfg, "listen 9p tcp!127.0.0.1!15642") >= 0, "config listen");
 		t.assert(strstr(cfg, "key " + keyfile) >= 0, "config key");
 		t.assert(strstr(cfg, "tlsgen 2") >= 0, "config tlsgen");
 	}

@@ -43,6 +43,7 @@ colls: array of string;
 objs: array of ref Entry;
 todos: array of ref Entry;
 vers: int;
+navops: chan of ref Navop;
 
 Link: adt {
 	name, coll, url: string;
@@ -58,7 +59,6 @@ locks: array of ref Lockent;
 lastsync: string;
 lasterr: string;
 shown: array of string;
-listenhttp: string;
 listen9p: string;
 keypath: string;
 tlsgen: int;
@@ -358,7 +358,7 @@ init(nil: ref Draw->Context, args: list of string)
 	fds := array[2] of ref Sys->FD;
 	if(sys->pipe(fds) < 0)
 		raise "fail:pipe";
-	navops := chan of ref Navop;
+	navops = chan of ref Navop;
 	spawn navigator(navops);
 	(tchan, srv) := Styxserver.new(fds[0], Navigator.new(navops), qpath(Qroot, 0, 0));
 	srv.msize = 65536 + Styx->IOHDRSZ;
@@ -370,6 +370,13 @@ init(nil: ref Draw->Context, args: list of string)
 	ensuredir(mountpt);
 	if(sys->mount(fds[1], nil, mountpt, Sys->MREPL|Sys->MCREATE, nil) < 0)
 		raise "fail:mount";
+	if(listen9p != ""){
+		addr := listen9p;
+		listen9p = "";
+		terr := start9p(addr);
+		if(terr != nil)
+			lasterr = terr;
+	}
 }
 
 appendobj(a: array of ref Entry, e: ref Entry): array of ref Entry
@@ -743,12 +750,8 @@ loadconfig()
 			for(i := 1; i < len f; i++)
 				shown = appendstr(shown, f[i]);
 		"listen" =>
-			if(len f >= 3){
-				if(f[1] == "http")
-					listenhttp = f[2];
-				else if(f[1] == "9p")
-					listen9p = f[2];
-			}
+			if(len f >= 3 && f[1] == "9p")
+				listen9p = f[2];
 		"key" => keypath = f[1];
 		"tlsgen" => tlsgen = int f[1];
 		}
@@ -764,8 +767,6 @@ saveconfig(): string
 			s += " " + shown[i];
 		s += "\n";
 	}
-	if(listenhttp != "")
-		s += "listen http " + listenhttp + "\n";
 	if(listen9p != "")
 		s += "listen 9p " + listen9p + "\n";
 	if(keypath != "")
@@ -852,8 +853,6 @@ configtext(): array of byte
 			s += " " + shown[i];
 		s += "\n";
 	}
-	if(listenhttp != "")
-		s += "listen http " + listenhttp + "\n";
 	if(listen9p != "")
 		s += "listen 9p " + listen9p + "\n";
 	if(keypath != "")
@@ -990,17 +989,13 @@ ctlcmd(s: string): string
 			return "config: " + terr;
 		return nil;
 	"listen" =>
-		if(len f < 3 || (f[1] != "http" && f[1] != "9p"))
-			return "usage: listen http|9p <addr>";
+		if(len f < 3)
+			return "usage: listen 9p tcp!127.0.0.1!port";
 		if(f[1] == "http")
-			listenhttp = f[2];
-		else
-			listen9p = f[2];
-		terr: string;
-		terr = saveconfig();
-		if(terr != nil)
-			return "config: " + terr;
-		return nil;
+			return "listen: HTTP server is not built; httpd/calsrv are missing (DESIGN 5)";
+		if(f[1] != "9p")
+			return "usage: listen 9p tcp!127.0.0.1!port";
+		return start9p(f[2]);
 	"key" =>
 		if(len f < 2){
 			keypath = "";
@@ -1055,6 +1050,47 @@ appendstr(a: array of string, s: string): array of string
 	n[0:] = a;
 	n[len a] = s;
 	return n;
+}
+
+# The 9P listener is loopback-only and unauthenticated (-A mode): the
+# authenticated Styx listener is styxauth.m work that is not built.
+start9p(addr: string): string
+{
+	if(listen9p != "")
+		return "listen: already listening on " + listen9p;
+	if(len addr <= len "tcp!127.0.0.1!" ||
+	   addr[0:len "tcp!127.0.0.1!"] != "tcp!127.0.0.1!")
+		return "listen: only tcp!127.0.0.1!port; no authentication for other addresses";
+	(ok, ac) := sys->announce(addr);
+	if(ok < 0)
+		return "listen: announce: " + sys->sprint("%r");
+	spawn accept9p(ac);
+	listen9p = addr;
+	terr := saveconfig();
+	if(terr != nil)
+		return "config: " + terr;
+	return nil;
+}
+
+accept9p(ac: Sys->Connection)
+{
+	for(;;){
+		(ok, nc) := sys->listen(ac);
+		if(ok < 0)
+			return;
+		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
+		if(fd != nil)
+			spawn serve9p(fd);
+	}
+}
+
+serve9p(fd: ref Sys->FD)
+{
+	(tchan, srv) := Styxserver.new(fd, Navigator.new(navops), qpath(Qroot, 0, 0));
+	srv.msize = 65536 + Styx->IOHDRSZ;
+	pidc := chan of int;
+	spawn serveloop(tchan, srv, pidc);
+	<-pidc;
 }
 
 serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
