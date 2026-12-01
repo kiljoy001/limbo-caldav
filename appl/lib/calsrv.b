@@ -13,7 +13,7 @@ include "caldev.m";
 
 include "icalendar.m";
 	ical: Icalendar;
-	Instance, Cal, Prop: import ical;
+	Instance, Cal, Prop, Comp: import ical;
 
 tz: Tz;
 Zone: import tz;
@@ -238,6 +238,82 @@ xmltext(body, tag: string): string
 	if(j < 0)
 		return "";
 	return body[i:i+j];
+}
+
+# The content between <...tag> and its matching </...tag>.  A nested
+# tag with a different final name (param-filter inside prop-filter) is
+# skipped by matching the closing name.
+elementinner(body, tag: string): string
+{
+	i := strstr(body, tag);
+	if(i < 0)
+		return "";
+	j := i + len tag;
+	while(j < len body && body[j] != '>')
+		j++;
+	if(j >= len body)
+		return "";
+	if(j > 0 && body[j-1] == '/')
+		return "";
+	start := j + 1;
+	k := start;
+	while(k < len body){
+		m := strstr(body[k:], "</");
+		if(m < 0)
+			return "";
+		m += k;
+		n := m + 2;
+		while(n < len body && body[n] != '>')
+			n++;
+		if(n >= len body)
+			return "";
+		name := body[m+2:n];
+		if(hassuffix(name, tag))
+			return body[start:m];
+		k = n+1;
+	}
+	return "";
+}
+
+containsfold(s, sub: string): int
+{
+	return strstr(lower(s), lower(sub)) >= 0;
+}
+
+propmatch(cal: ref Cal, comp, req: string): int
+{
+	pname := xmlattr(req, "prop-filter", "name");
+	if(pname == "")
+		return 1;
+	content := elementinner(req, "prop-filter");
+	outer := content;
+	pi := strstr(content, "param-filter");
+	if(pi >= 0)
+		outer = content[0:pi];
+	match := xmltext(outer, "text-match");
+	pnameparam := xmlattr(content, "param-filter", "name");
+	ptext := "";
+	if(pnameparam != "")
+		ptext = xmltext(elementinner(content, "param-filter"), "text-match");
+	if(cal == nil || cal.root == nil)
+		return 0;
+	for(l := cal.root.kids; l != nil; l = tl l){
+		c := hd l;
+		if(c.name != comp)
+			continue;
+		p := c.get(pname);
+		if(p == nil)
+			continue;
+		if(match != "" && !containsfold(p.text(), match))
+			continue;
+		if(pnameparam != ""){
+			pv := p.param(pnameparam);
+			if(pv == nil || !containsfold(pv, ptext))
+				continue;
+		}
+		return 1;
+	}
+	return 0;
 }
 
 parseuint(s: string): (big, int)
@@ -555,30 +631,33 @@ Server.proppatch(s: self ref Server, user, path: string,
 	color := m.color;
 	order := m.order;
 	zone := m.timezone;
-	remove := strstr(req, "remove") >= 0;
-	if(hastag(req, "displayname")){
-		dn = xmltext(req, "displayname");
-		if(remove)
+	setpart := elementinner(req, "set");
+	rempart := elementinner(req, "remove");
+	if(setpart == "" && rempart == "")
+		return resp(400, nil, nil, nil);
+	if(hastag(setpart, "displayname") || hastag(rempart, "displayname")){
+		dn = xmltext(setpart, "displayname");
+		if(hastag(rempart, "displayname"))
 			dn = "";
 	}
-	if(hastag(req, "calendar-description")){
-		desc = xmltext(req, "calendar-description");
-		if(remove)
+	if(hastag(setpart, "calendar-description") || hastag(rempart, "calendar-description")){
+		desc = xmltext(setpart, "calendar-description");
+		if(hastag(rempart, "calendar-description"))
 			desc = "";
 	}
-	if(hastag(req, "calendar-color")){
-		color = xmltext(req, "calendar-color");
-		if(remove)
+	if(hastag(setpart, "calendar-color") || hastag(rempart, "calendar-color")){
+		color = xmltext(setpart, "calendar-color");
+		if(hastag(rempart, "calendar-color"))
 			color = "";
 	}
-	if(hastag(req, "calendar-order")){
-		order = xmltext(req, "calendar-order");
-		if(remove)
+	if(hastag(setpart, "calendar-order") || hastag(rempart, "calendar-order")){
+		order = xmltext(setpart, "calendar-order");
+		if(hastag(rempart, "calendar-order"))
 			order = "";
 	}
-	if(hastag(req, "calendar-timezone")){
-		zone = xmltext(req, "calendar-timezone");
-		if(remove)
+	if(hastag(setpart, "calendar-timezone") || hastag(rempart, "calendar-timezone")){
+		zone = xmltext(setpart, "calendar-timezone");
+		if(hastag(rempart, "calendar-timezone"))
 			zone = "";
 	}
 	if(caldev->setmeta(s.store, coll,
@@ -631,6 +710,7 @@ queryop(s: ref Server, coll, req: string): ref Response
 	if(lerr != nil)
 		return resp(500, nil, nil, nil);
 	out := xmlhead();
+	total := 0;
 	for(i := 0; i < len es; i++){
 		e := es[i];
 		(data, rerr) := caldev->read(s.store, coll, e.uid);
@@ -639,10 +719,20 @@ queryop(s: ref Server, coll, req: string): ref Response
 		(cal, perr) := ical->parse(data);
 		if(perr != nil || !hascomp(cal, comp))
 			continue;
+		if(!propmatch(cal, comp, req))
+			continue;
 		if(hasrange){
 			(ins, xerr) := ical->expand(cal, tz->utc(), start, end, 10000);
-			if(xerr != nil || len ins == 0)
+			if(xerr != nil){
+				if(strstr(xerr, "limit") >= 0)
+					return limiterr();
 				continue;
+			}
+			if(len ins == 0)
+				continue;
+			total += len ins;
+			if(total > 100000)
+				return limiterr();
 			if(expand)
 				out += objdataresp(coll, e, expandeddata(ins, comp));
 			else
@@ -652,6 +742,13 @@ queryop(s: ref Server, coll, req: string): ref Response
 	}
 	out += "</D:multistatus>";
 	return xmlresp(207, out);
+}
+
+limiterr(): ref Response
+{
+	return xmlresp(403,
+		"<D:error xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<C:number-of-matches-within-limits/></D:error>");
 }
 
 syncerr(): ref Response

@@ -182,6 +182,40 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(r.status, 207, "todo query status");
 	t.assert(strstr(string r.body, "u2.ics") < 0, "todo query excludes events");
 
+	# prop-filter text-match and param-filter.
+	qprop := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"SUMMARY\"><C:text-match>repeat</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qprop);
+	t.asserteq(r.status, 207, "prop-filter status");
+	t.assert(strstr(string r.body, "r1.ics") >= 0, "prop-filter includes repeat");
+	t.assert(strstr(string r.body, "r2.ics") < 0, "prop-filter excludes later");
+	t.assert(strstr(string r.body, "u2.ics") < 0, "prop-filter excludes prop");
+	tz1 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:tz1\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=America/New_York:20260120T090000\r\n"+
+		"DTEND;TZID=America/New_York:20260120T100000\r\n"+
+		"SUMMARY:TZ event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	r = s.put("local", "/calendars/local/cal/tz1.ics", array of byte tz1, "", "*");
+	t.asserteq(r.status, 201, "tz1 create");
+	qparam := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:prop-filter name=\"DTSTART\"><C:param-filter name=\"TZID\"><C:text-match>America/New_York</C:text-match></C:param-filter></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qparam);
+	t.asserteq(r.status, 207, "param-filter status");
+	t.assert(strstr(string r.body, "tz1.ics") >= 0, "param-filter includes tz1");
+	t.assert(strstr(string r.body, "u2.ics") < 0, "param-filter excludes u2");
+
+	# A recurrence set over the per-object cap is 403 with the named
+	# precondition.
+	bigev := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:big\r\n"+
+		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260101T090000Z\r\n"+
+		"DTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11;COUNT=20000\r\nSUMMARY:Big\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	r = s.put("local", "/calendars/local/cal/big.ics", array of byte bigev, "", "*");
+	t.asserteq(r.status, 201, "big create");
+	qlim := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"20260101T000000Z\" end=\"20600101T000000Z\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte qlim);
+	t.asserteq(r.status, 403, "recurrence limit status");
+	t.assert(strstr(string r.body, "number-of-matches-within-limits") >= 0, "recurrence limit body");
+
 	qbad := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"><C:time-range start=\"2026-01-01\" end=\"2026-01-02\"/></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>";
 	r = s.report("local", "/calendars/local/cal/", array of byte qbad);
 	t.asserteq(r.status, 400, "bad time range");
@@ -198,6 +232,12 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = s.proppatch("local", "/calendars/local/cal/", array of byte ppbad);
 	t.asserteq(r.status, 403, "proppatch protected");
 	t.assert(strstr(string r.body, "cannot-modify-protected-property") >= 0, "proppatch protected tag");
+	pprm := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Kept</D:displayname></D:prop></D:set><D:remove><D:prop><A:calendar-color/></D:prop></D:remove></D:propertyupdate>";
+	r = s.proppatch("local", "/calendars/local/cal/", array of byte pprm);
+	t.asserteq(r.status, 207, "proppatch set+remove status");
+	r = s.propfind("local", "/calendars/local/cal/", 0);
+	t.assert(strstr(string r.body, "Kept") >= 0, "proppatch set survives remove");
+	t.assert(strstr(string r.body, "#112233") < 0, "proppatch remove color");
 
 	# sync-collection: initial token, then delta add and delete.
 	req := "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";

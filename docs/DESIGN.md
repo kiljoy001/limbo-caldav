@@ -1219,17 +1219,21 @@ collection's `resourcetype`, `displayname`, component set, ctag and
 sync token, and for Depth 1 each object's href, `getetag`, content type
 and length.  `mkcalendar` creates collection metadata (201) and is 405
 if it exists.  `report` handles `calendar-query` and `sync-collection`.  A
-`calendar-query` applies the `VEVENT`/`VTODO` component filter and, when
-present, a UTC `time-range`; objects whose recurrence set does not
-overlap are omitted.  `C:expand` (with a range) returns one VCALENDAR
-per object containing one component per instance with `RECURRENCE-ID`,
-`DTSTART`, `DTEND`, summary, location and status.  A malformed or
-reversed range is 400.  `proppatch` sets or removes displayname,
-calendar-description, calendar-color, calendar-order and
-calendar-timezone through `Caldev.setmeta` and returns 207; a
-protected property such as getetag or sync-token is 403 with
-`cannot-modify-protected-property`, and the change appears in a later
-PROPFIND.  `sync-collection`: an empty token lists all live
+`calendar-query` applies the `VEVENT`/`VTODO` component filter, a
+`prop-filter` with an optional case-insensitive `text-match`, a
+`param-filter` with its own text-match, and a UTC `time-range`; objects
+whose recurrence set does not overlap are omitted.  A recurrence set
+over 10,000 instances for one object or 100,000 for the request is 403
+with `number-of-matches-within-limits`.  `C:expand` (with a range)
+returns one VCALENDAR per object containing one component per instance
+with `RECURRENCE-ID`, `DTSTART`, `DTEND`, summary, location and status.
+A malformed or reversed range is 400.  `proppatch` applies `D:set` and
+`D:remove` independently for displayname, calendar-description,
+calendar-color, calendar-order and calendar-timezone through
+`Caldev.setmeta`, preserving properties not named in either block, and
+returns 207; a protected property such as getetag or sync-token is 403
+with `cannot-modify-protected-property`, and the change appears in a
+later PROPFIND.  `sync-collection`: an empty token lists all live
 objects; `<collection>/<seq>` returns changes after `seq`, with 404
 responses for deletions and a new token.  A malformed token, a token
 for another collection, or a sequence below the snapshot base is 403
