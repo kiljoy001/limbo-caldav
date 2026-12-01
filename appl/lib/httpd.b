@@ -157,7 +157,7 @@ parse(data: array of byte, lim: ref Limits): (ref Request, int, string)
 	if(hend - hstart > hcap)
 		return (nil, 0, "headers too large");
 
-	req := ref Request(method, target, version, headers, nil, "");
+	req := ref Request(method, target, version, headers, nil, "", nil);
 	hdups := 0;
 	cl := -1;
 	te := 0;
@@ -638,6 +638,7 @@ serveio(io: ref Io,
 		maxreq = l.requests;
 	buf: array of byte;
 	used := 0;
+	sess := ref Session(nil);
 	for(;;){
 		(req, consumed, err) := parse(buf, l);
 		if(err != nil){
@@ -658,6 +659,7 @@ serveio(io: ref Io,
 			writeall(io, renderat(r, 0, nowsec()));
 			return err;
 		}
+		req.session = sess;
 		resp := serve(req);
 		if(resp == nil)
 			resp = ref Response(500, "", nil, array of byte "server error\n");

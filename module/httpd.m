@@ -3,11 +3,15 @@ Httpd: module
 	PATH: con "/dis/lib/httpd.dis";
 
 	Header: adt { name, value: string; };
+	Session: adt {
+		user:	string;		# authenticated name, set by the front end
+	};
 	Request: adt {
 		method, target, version:	string;
 		headers:	list of ref Header;
 		body:		array of byte;
 		remote:		string;
+		session:	ref Session;	# one per connection
 	};
 	Response: adt {
 		status:	int;

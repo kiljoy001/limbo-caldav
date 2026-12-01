@@ -728,6 +728,11 @@ XML and must keep `application/xml; charset=utf-8`.
   calls `authsrv` before `bind`.  `/.well-known/caldav`
   redirects unauthenticated; `OPTIONS *` advertises the methods without
   data access.
+- The first verified name on a connection is kept in the Httpd
+  `Request.session` for the rest of that connection: a later request
+  may omit `Authorization` and is still that user, and a header naming
+  another user is 401.  The password is not checked again on that
+  connection; the ten-minute cache covers new connections.
 - Pre-auth and per-source connection caps and the auth rate limit are
   the ones in §5.3 and §6.7; a failed authentication does not reveal
   whether the user or the password was wrong.
@@ -1036,7 +1041,9 @@ off on its own port, which is not calsrv.
 **Cost and caching.**  Basic pays PBKDF2-HMAC-SHA-384 inside authsrv
 (200,000 iterations, `.ref/module/security.m:62`), so calsrv caches a
 successful `(user, hash(Authorization))` for 10 minutes (bounded, 256
-entries) and the connection's user for its lifetime.  A password
+entries) and keeps the first verified user in the connection's Httpd
+session, so later requests on it need no header and are not checked
+again.  A header naming another user on that connection is 401.  A password
 change bumps an account version returned by authsrv; a cache hit
 checks it, so the old credential stops working.  The §8.9 cache checks
 the version on every hit, so it skips the password check but not the
@@ -1319,7 +1326,10 @@ socket.  The §5.5 TLS design says how `Tls->server` will use the result.
 The accept side is also here: `servetls` announces, `accepttls` runs the
 accept loop on an existing announcement, and each accepted fd goes to
 `Tls->server` in its own process group under the handshake watchdog;
-`serveio` then runs the HTTP loop over the `Tls->Conn`.
+`serveio` then runs the HTTP loop over the `Tls->Conn`.  `Session` is
+the per-connection state: `serveio` makes one and puts it in every
+request, and the front end sets `user` after the first verified
+credential.  It is not a cache: `authhttp` still holds the timed cache.
 
 ### 8.5 `webdav.m`
 
@@ -2242,7 +2252,9 @@ PROPFIND/REPORT/DELETE succeed, bob gets 403 on PUT and 200 on GET, and
 an ungranted collection is 403.  `verify` is the authsrv stub.  The
 same test checks `/.well-known/caldav` 302, `PROPFIND /` principal,
 `PROPFIND /principals/ann/` home set, another principal 404 and that
-`PROPFIND /` without auth is 401.
+`PROPFIND /` without auth is 401.  On one keep-alive connection the
+first ann request is 200, the next with no `Authorization` is still
+200, a bob header is 401 and the request after it is 200 as ann.
 
 `t/authhttp_test.b` binds `#s` over a temporary directory, serves a
 file2chan `userpasswd` (`user\npassword\n` -> `ok <version>`, and

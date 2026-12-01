@@ -987,6 +987,14 @@ statusresp(status: int, msg: string): ref Httpd->Response
 	return ref Httpd->Response(status, "", nil, array of byte msg);
 }
 
+unauth(): ref Httpd->Response
+{
+	authh: list of ref Httpd->Header;
+	authh = ref Httpd->Header("WWW-Authenticate",
+		"Basic realm=\"limbo-caldav\"") :: nil;
+	return ref Httpd->Response(401, "", authh, array of byte "Unauthorized\n");
+}
+
 xmlhttp(status: int, body: string): ref Httpd->Response
 {
 	h: list of ref Httpd->Header;
@@ -1047,12 +1055,23 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 	ah := reqhdr(r, "Authorization");
 	user, pass: string;
 	ok: int;
-	(user, pass, ok) = basicuser(ah);
-	if(ok == 0 || f.verify == nil || f.verify(user, pass) == 0){
-		authh: list of ref Httpd->Header;
-		authh = ref Httpd->Header("WWW-Authenticate",
-			"Basic realm=\"limbo-caldav\"") :: nil;
-		return ref Httpd->Response(401, "", authh, array of byte "Unauthorized\n");
+	if(r.session != nil && r.session.user != nil){
+		# the connection's first verified user lasts for its requests;
+		# a header for another name is refused, a repeated one is not
+		# checked again
+		user = r.session.user;
+		if(ah != nil){
+			u: string;
+			(u, pass, ok) = basicuser(ah);
+			if(ok == 0 || u != user)
+				return unauth();
+		}
+	}else{
+		(user, pass, ok) = basicuser(ah);
+		if(ok == 0 || f.verify == nil || f.verify(user, pass) == 0)
+			return unauth();
+		if(r.session != nil)
+			r.session.user = user;
 	}
 	if(r.target == "/"){
 		if(r.method == "PROPFIND")

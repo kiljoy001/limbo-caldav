@@ -111,6 +111,33 @@ roundtrip(req: string): string
 	return out;
 }
 
+revl(l: list of string): list of string
+{
+	r: list of string;
+	for(; l != nil; l = tl l)
+		r = hd l :: r;
+	return r;
+}
+
+roundtripn(reqs: list of string): list of string
+{
+	c2s := array[2] of ref Sys->FD;
+	s2c := array[2] of ref Sys->FD;
+	if(sys->pipe(c2s) < 0 || sys->pipe(s2c) < 0)
+		return nil;
+	done := chan of string;
+	spawn runfront(c2s[0], s2c[1], done);
+	outs: list of string;
+	for(; reqs != nil; reqs = tl reqs){
+		q := hd reqs;
+		sys->write(c2s[1], array of byte q, len q);
+		outs = readresp(s2c[0]) :: outs;
+	}
+	c2s[1] = nil;
+	<-done;
+	return revl(outs);
+}
+
 etagof(resp: string): string
 {
 	i := strstr(resp, "ETag: ");
@@ -238,6 +265,21 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(resp, "HTTP/1.1 204 No Content\r\n") == 0, "delete 204");
 	resp = roundtrip("GET /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann + "Connection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 404 Not Found\r\n") == 0, "deleted get 404");
+
+	# one connection keeps its first user for its lifetime
+	q1 := "GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\n" + ann + "\r\n";
+	q2 := "GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\n\r\n";
+	q3 := "GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\n" + bob + "\r\n";
+	q4 := "GET /calendars/ann/cal/a.ics HTTP/1.1\r\nHost: x\r\n\r\n";
+	pres := roundtripn(q1 :: q2 :: q3 :: q4 :: nil);
+	t.assert(strstr(hd pres, "HTTP/1.1 200 OK\r\n") == 0, "session first 200");
+	pres = tl pres;
+	t.assert(strstr(hd pres, "HTTP/1.1 200 OK\r\n") == 0, "session no header 200");
+	t.assert(strstr(hd pres, "UID:a") > 0, "session body");
+	pres = tl pres;
+	t.assert(strstr(hd pres, "HTTP/1.1 401 Unauthorized\r\n") == 0, "session other user 401");
+	pres = tl pres;
+	t.assert(strstr(hd pres, "HTTP/1.1 200 OK\r\n") == 0, "session user unchanged");
 
 	finish(t);
 }
