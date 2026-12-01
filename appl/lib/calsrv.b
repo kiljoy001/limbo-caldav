@@ -9,7 +9,7 @@ include "sys.m";
 
 include "caldev.m";
 	caldev: Caldev;
-	Store, Entry: import caldev;
+	Store, Entry, Meta: import caldev;
 
 include "calsrv.m";
 
@@ -101,6 +101,136 @@ validcoll(s: string): int
 	return 1;
 }
 
+hassuffix(s, suf: string): int
+{
+	return len s >= len suf && s[len s-len suf:] == suf;
+}
+
+hascollection(s: ref Server, coll: string): int
+{
+	cs := caldev->collections(s.store);
+	for(i := 0; i < len cs; i++)
+		if(cs[i] == coll)
+			return 1;
+	return 0;
+}
+
+# /calendars/local/<collection>/ or without the trailing slash.
+parsecollection(path: string): (string, int)
+{
+	prefix: con "/calendars/local/";
+	if(len path <= len prefix || path[0:len prefix] != prefix)
+		return ("", 0);
+	rest := path[len prefix:];
+	if(hassuffix(rest, "/"))
+		rest = rest[0:len rest-1];
+	if(rest == "" || strstr(rest, "/") >= 0 || !validcoll(rest))
+		return ("", 0);
+	return (rest, 1);
+}
+
+collhref(coll: string): string
+{
+	return "/calendars/local/" + coll + "/";
+}
+
+objhref(coll: string, e: ref Entry): string
+{
+	return collhref(coll) + caldev->encuid(e.uid) + ".ics";
+}
+
+xescp(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		case s[i] {
+		'&' => out += "&amp;";
+		'<' => out += "&lt;";
+		'>' => out += "&gt;";
+		* => out += s[i:i+1];
+		}
+	}
+	return out;
+}
+
+xmlresp(status: int, body: string): ref Response
+{
+	r := ref Response(status, nil, array of byte body);
+	r.headers = ref Header("Content-Type", "application/xml; charset=utf-8") :: nil;
+	return r;
+}
+
+xmlhead(): string
+{
+	return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">";
+}
+
+collresp(s: ref Server, coll: string): string
+{
+	m: ref Meta;
+	(m, nil) = caldev->meta(s.store, coll);
+	dn := coll;
+	if(m != nil && m.displayname != nil && m.displayname != "")
+		dn = m.displayname;
+	head := string caldev->head(s.store);
+	return "<D:response><D:href>" + xescp(collhref(coll)) + "</D:href>" +
+		"<D:propstat><D:prop>" +
+		"<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>" +
+		"<D:displayname>" + xescp(dn) + "</D:displayname>" +
+		"<D:supported-calendar-component-set>" +
+		"<C:comp name=\"VEVENT\"/><C:comp name=\"VTODO\"/>" +
+		"</D:supported-calendar-component-set>" +
+		"<D:getctag>\"" + xescp(coll) + "-" + head + "\"</D:getctag>" +
+		"<D:sync-token>" + xescp(coll) + "/" + head + "</D:sync-token>" +
+		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+}
+
+objresp(coll: string, e: ref Entry, withdata: int, s: ref Server): string
+{
+	body := "<D:response><D:href>" + xescp(objhref(coll, e)) + "</D:href>" +
+		"<D:propstat><D:prop><D:getetag>" + xescp(e.etag) + "</D:getetag>" +
+		"<D:getcontenttype>text/calendar; charset=utf-8</D:getcontenttype>" +
+		"<D:getcontentlength>" + string e.size + "</D:getcontentlength>";
+	if(withdata){
+		(data, err) := caldev->read(s.store, coll, e.uid);
+		if(err == nil)
+			body += "<C:calendar-data>" + xescp(string data) + "</C:calendar-data>";
+	}
+	body += "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+	return body;
+}
+
+xmltext(body, tag: string): string
+{
+	if(strstr(body, tag) < 0)
+		return "";
+	i := strstr(body, tag) + len tag;
+	j := i;
+	while(j < len body && body[j] != '>')
+		j++;
+	if(j >= len body)
+		return "";
+	i = j+1;
+	j = strstr(body[i:], "<");
+	if(j < 0)
+		return "";
+	return body[i:i+j];
+}
+
+parseuint(s: string): (big, int)
+{
+	if(s == "")
+		return (big 0, 0);
+	v := big 0;
+	for(i := 0; i < len s; i++){
+		if(s[i] < '0' || s[i] > '9')
+			return (big 0, 0);
+		v = v*big 10 + big (int s[i] - '0');
+	}
+	return (v, 1);
+}
+
 open(root, base: string): (ref Server, string)
 {
 	sys = load Sys Sys->PATH;
@@ -172,23 +302,162 @@ Server.put(s: self ref Server, user, path: string, body: array of byte,
 Server.delete(s: self ref Server, user, path, ifmatch: string): ref Response
 {
 	user = user;
-	(coll, uid, perr) := parse(path);
-	if(perr != 0)
-		return resp(perr, nil, nil, nil);
-	cur: ref Entry;
-	lerr: string;
-	(cur, lerr) = caldev->lookup(s.store, coll, uid);
-	lerr = lerr;
-	if(cur == nil)
-		return resp(404, nil, nil, nil);
-	if(ifmatch != ""){
-		if(ifmatch == "*"){
-			;
-		}else if(cur.etag != ifmatch)
+	if(hassuffix(path, ".ics")){
+		(coll, uid, perr) := parse(path);
+		if(perr != 0)
+			return resp(perr, nil, nil, nil);
+		cur: ref Entry;
+		lerr: string;
+		(cur, lerr) = caldev->lookup(s.store, coll, uid);
+		lerr = lerr;
+		if(cur == nil)
+			return resp(404, nil, nil, nil);
+		if(ifmatch != "" && ifmatch != "*" && cur.etag != ifmatch)
 			return resp(412, nil, nil, nil);
+		(_, rerr) := caldev->remove(s.store, coll, uid);
+		if(rerr != nil)
+			return resp(500, nil, nil, nil);
+		return resp(204, nil, nil, nil);
 	}
-	(_, rerr) := caldev->remove(s.store, coll, uid);
-	if(rerr != nil)
+	(coll, ok) := parsecollection(path);
+	if(!ok || !hascollection(s, coll))
+		return resp(404, nil, nil, nil);
+	(es, lerr) := caldev->ls(s.store, coll);
+	if(lerr != nil)
+		return resp(500, nil, nil, nil);
+	rseq: big;
+	rerr: string;
+	for(i := 0; i < len es; i++){
+		(rseq, rerr) = caldev->remove(s.store, coll, es[i].uid);
+		if(rerr != nil)
+			return resp(500, nil, nil, nil);
+	}
+	dmerr: string;
+	dmerr = caldev->delmeta(s.store, coll);
+	if(dmerr != nil)
 		return resp(500, nil, nil, nil);
 	return resp(204, nil, nil, nil);
+}
+
+Server.options(s: self ref Server, user: string): ref Response
+{
+	s = s;
+	user = user;
+	r := ref Response(200, nil, nil);
+	r.headers = ref Header("Allow",
+		"OPTIONS, GET, HEAD, PROPFIND, PROPPATCH, REPORT, PUT, DELETE, MKCALENDAR") ::
+		ref Header("DAV", "1, calendar-access") ::
+		ref Header("MS-Author-Via", "DAV") :: nil;
+	return r;
+}
+
+Server.propfind(s: self ref Server, user, path: string, depth: int): ref Response
+{
+	user = user;
+	if(depth < 0)
+		return resp(403, nil, nil, nil);
+	(coll, ok) := parsecollection(path);
+	if(!ok || !hascollection(s, coll))
+		return resp(404, nil, nil, nil);
+	body := xmlhead() + collresp(s, coll);
+	if(depth > 0){
+		(es, lerr) := caldev->ls(s.store, coll);
+		if(lerr != nil)
+			return resp(500, nil, nil, nil);
+		for(i := 0; i < len es; i++)
+			body += objresp(coll, es[i], 0, s);
+	}
+	body += "</D:multistatus>";
+	return xmlresp(207, body);
+}
+
+Server.mkcalendar(s: self ref Server, user, path: string,
+	body: array of byte): ref Response
+{
+	user = user;
+	(coll, ok) := parsecollection(path);
+	if(!ok)
+		return resp(404, nil, nil, nil);
+	if(hascollection(s, coll))
+		return resp(405, nil, nil, nil);
+	dn := "";
+	if(body != nil)
+		dn = xmltext(string body, "displayname");
+	if(dn == "")
+		dn = coll;
+	if(caldev->setmeta(s.store, coll,
+		ref Meta(dn, "", "", "", "", nil)) != nil)
+		return resp(500, nil, nil, nil);
+	return resp(201, nil, nil, nil);
+}
+
+Server.report(s: self ref Server, user, path: string,
+	body: array of byte): ref Response
+{
+	user = user;
+	(coll, ok) := parsecollection(path);
+	if(!ok || !hascollection(s, coll))
+		return resp(404, nil, nil, nil);
+	bs := "";
+	if(body != nil)
+		bs = string body;
+	if(strstr(bs, "sync-collection") >= 0)
+		return syncop(s, coll, bs);
+	if(strstr(bs, "calendar-query") < 0)
+		return resp(403, nil, nil, nil);
+	(es, lerr) := caldev->ls(s.store, coll);
+	if(lerr != nil)
+		return resp(500, nil, nil, nil);
+	out := xmlhead();
+	for(i := 0; i < len es; i++)
+		out += objresp(coll, es[i], 1, s);
+	out += "</D:multistatus>";
+	return xmlresp(207, out);
+}
+
+syncop(s: ref Server, coll, req: string): ref Response
+{
+	token := xmltext(req, "sync-token");
+	seq := big 0;
+	initial := (token == "");
+	if(!initial){
+		i := strstr(token, "/");
+		if(i < 0)
+			return resp(403, nil, nil, nil);
+		if(token[0:i] != coll)
+			return resp(403, nil, nil, nil);
+		sok: int;
+		(seq, sok) = parseuint(token[i+1:]);
+		if(!sok)
+			return resp(403, nil, nil, nil);
+	}
+	head := string caldev->head(s.store);
+	out := xmlhead() + "<D:sync-token>" + xescp(coll) + "/" + head +
+		"</D:sync-token>";
+	if(initial){
+		(es, lerr) := caldev->ls(s.store, coll);
+		if(lerr != nil)
+			return resp(500, nil, nil, nil);
+		for(i := 0; i < len es; i++)
+			out += objresp(coll, es[i], 0, s);
+	}else{
+		(ch, cerr) := caldev->changes(s.store, coll, seq);
+		if(cerr != nil)
+			return resp(403, nil, nil, nil);
+		for(i := 0; i < len ch; i++){
+			if(ch[i].deleted){
+				out += "<D:response><D:href>" +
+					xescp(collhref(coll) + caldev->encuid(ch[i].uid) + ".ics") +
+					"</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>";
+			}else{
+				out += "<D:response><D:href>" +
+					xescp(collhref(coll) + caldev->encuid(ch[i].uid) + ".ics") +
+					"</D:href><D:propstat><D:prop><D:getetag>" +
+					xescp(ch[i].etag) + "</D:getetag></D:prop>" +
+					"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+			}
+		}
+	}
+	out += "</D:multistatus>";
+	return xmlresp(207, out);
 }

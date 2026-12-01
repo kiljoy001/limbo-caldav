@@ -1097,6 +1097,7 @@ Caldev: module
 	remove:	fn(s: ref Store, coll, uid: string): (big, string);
 	meta:		fn(s: ref Store, coll: string): (ref Meta, string);
 	setmeta:	fn(s: ref Store, coll: string, m: ref Meta): string;
+	delmeta:	fn(s: ref Store, coll: string): string;
 	compact:	fn(s: ref Store): string;
 	gc:		fn(s: ref Store, grace: big): string;
 
@@ -1189,6 +1190,13 @@ Calsrv: module
 		put:	fn(s: self ref Server, user, path: string, body: array of byte,
 			   ifmatch, ifnonematch: string): ref Response;
 		delete:	fn(s: self ref Server, user, path, ifmatch: string): ref Response;
+		options:	fn(s: self ref Server, user: string): ref Response;
+		propfind:	fn(s: self ref Server, user, path: string,
+				   depth: int): ref Response;
+		mkcalendar:	fn(s: self ref Server, user, path: string,
+				   body: array of byte): ref Response;
+		report:	fn(s: self ref Server, user, path: string,
+			   body: array of byte): ref Response;
 	};
 
 	open:	fn(root, base: string): (ref Server, string);
@@ -1204,6 +1212,19 @@ for `If-Match: *` on a missing one, 409 for a UID/filename mismatch, 413
 for an oversize body, 400 for another store rejection.  `delete` is 204,
 412 on a stale `If-Match`, 404 when absent.  `hdr` compares names
 case-insensitively.  No socket is opened by this module.
+
+`options` returns 200 with `Allow`, `DAV: 1, calendar-access` and
+`MS-Author-Via`.  `propfind` (Depth 0 or 1) returns 207 with the
+collection's `resourcetype`, `displayname`, component set, ctag and
+sync token, and for Depth 1 each object's href, `getetag`, content type
+and length.  `mkcalendar` creates collection metadata (201) and is 405
+if it exists.  `report` handles `calendar-query` (all objects with
+`calendar-data`) and `sync-collection`: an empty token lists all live
+objects; `<collection>/<seq>` returns changes after `seq`, with 404
+responses for deletions and a new token.  `delete` on a collection
+removes every object and its metadata.  The request bodies are read
+only for the report kind, displayname and sync token; filters and time
+ranges are not applied yet, and an HTTP front end is still absent.
 
 ### 8.7 `caldav.m` (client)
 
@@ -1924,7 +1945,10 @@ credentials and checks `ctl sync` resolves it.
 `t/calsrv_test.b` drives `calsrv` directly without a socket: create
 with `If-None-Match: *`, GET with ETag, replace with `If-Match`, stale
 and wildcard conditions, UID/file mismatch (409), bad paths, stale
-delete and a final 404.
+delete and a final 404; OPTIONS, MKCALENDAR (201 then 405), PROPFIND
+Depth 0/1 with an ETag, calendar-query with calendar-data, sync tokens
+for an add and a delete, and collection DELETE removing the
+collection.
 
 `tools/caldav_test.sh` starts the local Radicale in
 `/home/scott/Repo/radicale` on `127.0.0.1` with a temporary htpasswd

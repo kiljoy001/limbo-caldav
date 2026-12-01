@@ -880,6 +880,29 @@ setmeta(s: ref Store, coll: string, m: ref Meta): string
 	return nil;
 }
 
+delmeta(s: ref Store, coll: string): string
+{
+	st := s.st;
+	if(!validname(coll))
+		return "caldev: bad collection name";
+	err: string;
+	err = lock(st);
+	if(err != nil)
+		return err;
+	err = reload(s);
+	if(err != nil){
+		unlock(st);
+		return err;
+	}
+	dir := st.root + "/collections/" + coll;
+	names := readdirnames(dir);
+	for(i := 0; i < len names; i++)
+		sys->remove(dir + "/" + names[i]);
+	sys->remove(dir);
+	unlock(st);
+	return nil;
+}
+
 compact(s: ref Store): string
 {
 	st := s.st;

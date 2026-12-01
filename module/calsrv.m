@@ -18,6 +18,13 @@ Calsrv: module
 		put:	fn(s: self ref Server, user, path: string, body: array of byte,
 			   ifmatch, ifnonematch: string): ref Response;
 		delete:	fn(s: self ref Server, user, path, ifmatch: string): ref Response;
+		options:	fn(s: self ref Server, user: string): ref Response;
+		propfind:	fn(s: self ref Server, user, path: string,
+				   depth: int): ref Response;
+		mkcalendar:	fn(s: self ref Server, user, path: string,
+				   body: array of byte): ref Response;
+		report:	fn(s: self ref Server, user, path: string,
+			   body: array of byte): ref Response;
 	};
 
 	open:	fn(root, base: string): (ref Server, string);

@@ -46,6 +46,7 @@ Caldev: module
 	remove:		fn(s: ref Store, coll, uid: string): (big, string);
 	meta:		fn(s: ref Store, coll: string): (ref Meta, string);
 	setmeta:	fn(s: ref Store, coll: string, m: ref Meta): string;
+	delmeta:	fn(s: ref Store, coll: string): string;
 	compact:	fn(s: ref Store): string;
 	gc:		fn(s: ref Store, grace: big): string;
 

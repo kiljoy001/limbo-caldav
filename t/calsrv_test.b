@@ -114,7 +114,96 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = s.put("local", "/elsewhere/u1.ics", event("u1", "Bad path"), "", "*");
 	t.asserteq(r.status, 404, "bad path");
 
+	# OPTIONS advertises the CalDAV methods.
+	r = s.options("local");
+	t.asserteq(r.status, 200, "options status");
+	allow := calsrv->hdr(r, "Allow");
+	t.assert(allow != nil && strstr(allow, "PROPFIND") >= 0, "options allow propfind");
+	t.assert(allow != nil && strstr(allow, "REPORT") >= 0, "options allow report");
+
+	# MKCALENDAR creates an empty collection; a second is 405.
+	fresh := "/calendars/local/fresh/";
+	r = s.mkcalendar("local", fresh, nil);
+	t.asserteq(r.status, 201, "mkcalendar status");
+	r = s.mkcalendar("local", fresh, nil);
+	t.asserteq(r.status, 405, "mkcalendar exists");
+	r = s.propfind("local", fresh, 0);
+	t.asserteq(r.status, 207, "propfind fresh");
+	t.assert(strstr(string r.body, "resourcetype") >= 0, "propfind resourcetype");
+	t.assert(strstr(string r.body, "calendar") >= 0, "propfind calendar");
+
+	# PROPFIND Depth 1 lists objects with ETags.
+	u2url := "/calendars/local/cal/u2.ics";
+	r = s.put("local", u2url, event("u2", "Prop"), "", "*");
+	t.asserteq(r.status, 201, "u2 create");
+	etagU2 := calsrv->hdr(r, "ETag");
+	r = s.propfind("local", "/calendars/local/cal/", 1);
+	t.asserteq(r.status, 207, "propfind depth1");
+	t.assert(strstr(string r.body, "u2.ics") >= 0, "propfind lists u2");
+	t.assert(etagU2 != nil && strstr(string r.body, etagU2) >= 0, "propfind etag");
+
+	# REPORT calendar-query returns object data.
+	rep := "<?xml version=\"1.0\"?><C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"/></C:filter></C:calendar-query>";
+	r = s.report("local", "/calendars/local/cal/", array of byte rep);
+	t.asserteq(r.status, 207, "report query status");
+	t.assert(strstr(string r.body, "u2.ics") >= 0, "report query href");
+	t.assert(strstr(string r.body, "UID:u2") >= 0, "report query data");
+
+	# sync-collection: initial token, then delta add and delete.
+	req := "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
+	r = s.report("local", "/calendars/local/cal/", array of byte req);
+	t.asserteq(r.status, 207, "sync initial");
+	tok1 := syntok(r.body);
+	t.assert(tok1 != nil && tok1 != "", "sync token");
+	t.assert(strstr(string r.body, "u2.ics") >= 0, "sync initial u2");
+
+	u3url := "/calendars/local/cal/u3.ics";
+	r = s.put("local", u3url, event("u3", "Delta"), "", "*");
+	t.asserteq(r.status, 201, "u3 create");
+	etagU3 := calsrv->hdr(r, "ETag");
+	req = "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token>" + tok1 + "</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
+	r = s.report("local", "/calendars/local/cal/", array of byte req);
+	t.asserteq(r.status, 207, "sync delta add");
+	tok2 := syntok(r.body);
+	t.assert(tok2 != nil && tok2 != tok1, "sync token advances");
+	t.assert(strstr(string r.body, "u3.ics") >= 0, "sync delta u3");
+
+	r = s.delete("local", u3url, etagU3);
+	t.asserteq(r.status, 204, "sync u3 delete");
+	req = "<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token>" + tok2 + "</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>";
+	r = s.report("local", "/calendars/local/cal/", array of byte req);
+	t.asserteq(r.status, 207, "sync delta delete");
+	t.assert(strstr(string r.body, "u3.ics") >= 0, "sync delta lists u3");
+	t.assert(strstr(string r.body, "404") >= 0, "sync delta marks delete");
+
+	# DELETE of a collection removes it.
+	r = s.delete("local", fresh, "");
+	t.asserteq(r.status, 204, "collection delete");
+	r = s.propfind("local", fresh, 0);
+	t.asserteq(r.status, 404, "deleted collection propfind");
+
 	finish(t);
+}
+
+syntok(body: array of byte): string
+{
+	s := string body;
+	i := strstr(s, "sync-token>");
+	if(i < 0)
+		return "";
+	i += len "sync-token>";
+	j := strstr(s[i:], "</");
+	if(j < 0)
+		return "";
+	return s[i:i+j];
+}
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
 }
 
 finish(t: ref Testing->T)
