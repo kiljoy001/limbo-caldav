@@ -128,6 +128,25 @@ netaddr(dir: string): string
 	return s[0:i];
 }
 
+tlsdial(addr: string): (ref Conn, string)
+{
+	(ok, dc) := sys->dial("tcp!" + addr, nil);
+	if(ok < 0)
+		return (nil, sys->sprint("%r"));
+	fd := sys->open(dc.dir + "/data", Sys->ORDWR);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	cfg := tlsclient->defaultconfig();
+	cfg.servername = "limbo-test-leaf";
+	cfg.insecure = 1;
+	return tlsclient->client(fd, cfg);
+}
+
+readconnch(c: ref Conn, ch: chan of string)
+{
+	ch <-= readconn(c);
+}
+
 readfd(fd: ref Sys->FD, c: chan of int)
 {
 	buf := array[64] of byte;
@@ -407,6 +426,44 @@ init(nil: ref Draw->Context, nil: list of string)
 				}
 			}
 			sys->fprint(wac.cfd, "hangup");
+		}
+	}
+
+	# Limits.idle: a keep-alive survives a short pause, then silence
+	# ends the connection
+	if(tc != nil){
+		lim := ref Limits(0, 0, 0, 0, 0, 1000);
+		(iok, iac) := sys->announce("tcp!127.0.0.1!0");
+		t.assert(iok >= 0, "idle announce");
+		if(iok >= 0){
+			t.assert(httpd->accepttls(iac, tc, serveok, lim) == nil,
+				"idle accept");
+			(ic, ie) := tlsdial(netaddr(iac.dir));
+			t.assert(ic != nil, "idle handshake: " + ie);
+			if(ic != nil){
+				q1 := "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+				ic.write(array of byte q1, len q1);
+				ir := readconn(ic);
+				t.assert(strstr(ir, "HTTP/1.1 200 OK\r\n") == 0,
+					"idle first 200");
+				sys->sleep(400);
+				ic.write(array of byte q1, len q1);
+				ir = readconn(ic);
+				t.assert(strstr(ir, "HTTP/1.1 200 OK\r\n") == 0,
+					"idle second 200");
+				ich := chan[1] of string;
+				spawn readconnch(ic, ich);
+				it := chan[1] of int;
+				spawn sleept(it, 4);
+				alt {
+				z := <-ich =>
+					t.assert(z == "", "idle closed");
+				<-it =>
+					t.assert(0, "idle did not close");
+				}
+				ic.close();
+			}
+			sys->fprint(iac.cfd, "hangup");
 		}
 	}
 

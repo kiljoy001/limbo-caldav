@@ -583,6 +583,7 @@ appendbytes(a, b: array of byte): array of byte
 Io: adt {
 	rfd, wfd:	ref Sys->FD;
 	conn:		ref TLS->Conn;	# nil: the fds above
+	pid:		int;		# process group to end on idle; 0: none
 };
 
 ioread(io: ref Io, buf: array of byte, n: int): int
@@ -624,7 +625,7 @@ serveconn(rfd, wfd: ref Sys->FD,
 	  serve: ref fn(r: ref Request): ref Response,
 	  l: ref Limits): string
 {
-	return serveio(ref Io(rfd, wfd, nil), serve, l);
+	return serveio(ref Io(rfd, wfd, nil, 0), serve, l);
 }
 
 serveio(io: ref Io,
@@ -636,6 +637,9 @@ serveio(io: ref Io,
 	maxreq := 100;
 	if(l != nil && l.requests > 0)
 		maxreq = l.requests;
+	idle := Idlems;
+	if(l != nil && l.idle > 0)
+		idle = l.idle;
 	buf: array of byte;
 	used := 0;
 	sess := ref Session(nil);
@@ -644,7 +648,14 @@ serveio(io: ref Io,
 		if(err != nil){
 			if(strstr(err, "incomplete") == 0){
 				tmp := array[8192] of byte;
-				n := ioread(io, tmp, len tmp);
+				n := 0;
+				if(io.pid > 0 && idle > 0){
+					g := ref Gate(0);
+					spawn idletimer(io.pid, idle, g);
+					n = ioread(io, tmp, len tmp);
+					g.done = 1;
+				}else
+					n = ioread(io, tmp, len tmp);
 				if(n < 0)
 					return sys->sprint("%r");
 				if(n == 0){
@@ -717,6 +728,7 @@ servewrap(rfd, wfd: ref Sys->FD,
 #
 
 Handshakesecs: con 10;
+Idlems: con 30*1000;
 
 Gate: adt {
 	done:	int;
@@ -795,7 +807,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 		# no group to end: the handshake still has maxhello, not time
 		(conn, nil) := tlsmod->server(fd, sc);
 		if(conn != nil)
-			tlsserve(conn, servefn, l);
+			tlsserve(conn, 0, servefn, l);
 		return;
 	}
 	res := chan[1] of (ref TLS->Conn, string);
@@ -807,7 +819,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 	(conn, nil) := <-res =>
 		g.done = 1;
 		if(conn != nil)
-			tlsserve(conn, servefn, l);
+			tlsserve(conn, pid, servefn, l);
 	<-tm =>
 		killgrp(pid);
 	}
@@ -830,7 +842,20 @@ tlssleep(tm: chan of int, secs: int, g: ref Gate)
 	tm <-= 1;
 }
 
-tlsserve(conn: ref TLS->Conn,
+# End a TLS connection's process group when a read waits longer than
+# Limits.idle; the read's own completion sets the gate first.
+idletimer(pid, ms: int, g: ref Gate)
+{
+	n := (ms + 99) / 100;
+	for(i := 0; i < n; i++){
+		sys->sleep(100);
+		if(g.done)
+			return;
+	}
+	killgrp(pid);
+}
+
+tlsserve(conn: ref TLS->Conn, pid: int,
 	 servefn: ref fn(r: ref Request): ref Response,
 	 l: ref Limits)
 {
@@ -838,7 +863,7 @@ tlsserve(conn: ref TLS->Conn,
 		conn.close();
 		return;
 	}
-	serveio(ref Io(nil, nil, conn), servefn, l);
+	serveio(ref Io(nil, nil, conn, pid), servefn, l);
 	conn.close();
 }
 

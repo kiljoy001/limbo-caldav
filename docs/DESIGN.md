@@ -624,9 +624,14 @@ a `spawn`ed handler with its own pid.  A watchdog Prog sleeps for the
 read/idle deadline and kills the handler through
 `/prog/<pid>/ctl` — the pattern in `.ref/appl/cmd/listen.b:434-459`
 (`kill` writes the ctl file at `:453`).  A watchdog that fires also
-hangs up the network fd.  Per-source and total pre-auth connection
-caps follow `.ref/appl/cmd/listen.b:31-75,400-432`: default 8 per
-source, 64 total.
+hangs up the network fd.  For TLS, `serveio` starts an `idletimer`
+before each blocking read: `Limits.idle` (30 s default) without a byte
+ends the handler's process group, and a completed read sets the gate
+first.  The plain `serveconn`/pipe path has no group and does not time
+out, so in-process tests are unaffected.  Per-source and total
+pre-auth connection caps follow
+`.ref/appl/cmd/listen.b:31-75,400-432`: default 8 per source, 64
+total.
 
 On a single-threaded `disvm` a blocking read in one handler can still
 stall the VM; the watchdog is the mitigation, and a reverse proxy is
@@ -642,6 +647,11 @@ only, ECDSA P-256 server certificate, `ServerConfig` with
 There is no HTTP/2.  TLS 1.3 + P-256 is fine for current DAVx5,
 Thunderbird and iOS/macOS; a client that cannot do TLS 1.3 needs a
 terminating proxy, which is outside this server.
+
+Client-side ALPN is out of scope.  `Tls->Config` has no `alpn` field
+and `.ref/appl/lib/crypt/tls.b` sends no ALPN extension, so the CalDAV
+client (`webclient`) offers none; only the server side is implemented.
+A remote server that requires ALPN needs a newer TLS client.
 
 Plain HTTP is allowed only for diagnostics without authentication
 (loopback, no credentials).  There is no `insecure-auth` flag and no
@@ -1335,7 +1345,9 @@ The accept side is also here: `servetls` announces, `accepttls` (or
 `accepttlsconf` with a caller's `Conf`) runs the accept loop on an
 existing announcement, and each accepted fd goes to `Tls->server` in
 its own process group under the handshake watchdog; `serveio` then runs
-the HTTP loop over the `Tls->Conn`.  `Conf` is the per-listener cell
+the HTTP loop over the `Tls->Conn`.  It also starts an `idletimer`
+around each blocking read: `Limits.idle` without a byte ends that
+connection's group.  `Conf` is the per-listener cell
 read for each new connection; `tlsupdate(c, newconf)` swaps it, so a
 reload affects only connections accepted after the swap.  `Session` is
 the per-connection state: `serveio` makes one and puts it in every
@@ -2262,7 +2274,9 @@ and its leaf key load, and a missing file, a file without the block, an
 RSA key or another pair's key fail.  Loopback sockets open only here: a
 TLS request is served end to end with the client not verifying (test
 only), and a peer that sends no ClientHello is closed by the
-one-second watchdog.  `serveconn` is exercised over two
+one-second watchdog.  With `Limits.idle` at one second, two keep-alive
+requests 400 ms apart both get 200, and the silence after the second is
+cut at the deadline.  `serveconn` is exercised over two
 in-process pipes: a first request is answered keep-alive, a second with
 `Connection: close` ends the loop.
 
