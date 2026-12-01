@@ -709,7 +709,11 @@ XML and must keep `application/xml; charset=utf-8`.
   user has no collection access; a grant is `<user> <collection> r|rw`.
   Read methods need `r`, writes `w`, and collection creation needs `w`
   on the collection; `ctl` is not exposed over HTTP.  A refused
-  collection is 403, an unknown one 404.  `/.well-known/caldav`
+  collection is 403, an unknown one 404.  The pure helpers are
+  `basicuser` (decode the header), `loadacl` (read the file) and `bind`
+  (authenticated user + path + method -> 200/403/404, mapping
+  `/calendars/<user>/...` to the single-user collection); the listener
+  calls `authsrv` before `bind`.  `/.well-known/caldav`
   redirects unauthenticated; `OPTIONS *` advertises the methods without
   data access.
 - Pre-auth and per-source connection caps and the auth rate limit are
@@ -1349,6 +1353,9 @@ for the report kind, displayname, sync token, component filter, time
 range, expand and PROPPATCH properties; an HTTP front end is still
 absent.  The front end that will call these methods, including request
 limits, Basic auth to `store/acl`, and TLS, is specified in §5.5.
+`basicuser`, `loadacl` and `bind` are the pure auth-binding helpers:
+decode `Authorization: Basic`, read `store/acl`, and return
+200/403/404 for an authenticated user, path and method.
 
 ### 8.7 `caldav.m` (client)
 

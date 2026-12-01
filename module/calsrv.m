@@ -31,4 +31,14 @@ Calsrv: module
 
 	open:	fn(root, base: string): (ref Server, string);
 	hdr:	fn(r: ref Response, name: string): string;
+
+	# Pure authentication/ACL binding for an HTTP front end.
+	Acl: adt {
+		present:	int;
+		entries:	list of (string, string, string);	# user, collection, r|rw
+	};
+
+	basicuser:	fn(hdr: string): (string, string, int);
+	loadacl:	fn(root: string): (ref Acl, string);
+	bind:	fn(a: ref Acl, user, path, method: string): int;
 };

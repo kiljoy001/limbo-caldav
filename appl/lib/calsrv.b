@@ -805,3 +805,142 @@ syncop(s: ref Server, coll, req: string): ref Response
 	out += "</D:multistatus>";
 	return xmlresp(207, out);
 }
+
+basicuser(hdr: string): (string, string, int)
+{
+	if(hdr == nil || len hdr < 6 || lower(hdr[0:6]) != "basic ")
+		return ("", "", 0);
+	s := hdr[6:];
+	out := array[len s + 1] of byte;
+	n := 0;
+	acc := 0;
+	nb := 0;
+	for(i := 0; i < len s; i++){
+		if(s[i] == '=')
+			break;
+		v := base64val(s[i]);
+		if(v < 0)
+			return ("", "", 0);
+		acc = (acc << 6) | v;
+		nb += 6;
+		if(nb >= 8){
+			nb -= 8;
+			out[n] = byte ((acc >> nb) & 16rFF);
+			n++;
+		}
+	}
+	dec := string out[0:n];
+	c := strstr(dec, ":");
+	if(c < 0)
+		return ("", "", 0);
+	return (dec[0:c], dec[c+1:], 1);
+}
+
+base64val(c: int): int
+{
+	if(c >= 'A' && c <= 'Z')
+		return c - 'A';
+	if(c >= 'a' && c <= 'z')
+		return c - 'a' + 26;
+	if(c >= '0' && c <= '9')
+		return c - '0' + 52;
+	if(c == '+')
+		return 62;
+	if(c == '/')
+		return 63;
+	return -1;
+}
+
+readall(path: string): (array of byte, string)
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	(ok, d) := sys->fstat(fd);
+	if(ok < 0){
+		fd = nil;
+		return (nil, sys->sprint("%r"));
+	}
+	buf := array[int d.length + 1] of byte;
+	n := 0;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+	}
+	fd = nil;
+	return (buf[0:n], nil);
+}
+
+loadacl(root: string): (ref Acl, string)
+{
+	if(sys == nil)
+		sys = load Sys Sys->PATH;
+	(data, err) := readall(root + "/acl");
+	if(err != nil)
+		return (ref Acl(0, nil), nil);
+	a := ref Acl(1, nil);
+	(nl, lines) := sys->tokenize(string data, "\n");
+	nl = nl;
+	for(; lines != nil; lines = tl lines){
+		line := hd lines;
+		if(len line == 0 || line[0] == '#')
+			continue;
+		(nf, f) := sys->tokenize(line, " \t\r");
+		if(nf < 3)
+			continue;
+		a.entries = (hd f, hd tl f, hd tl tl f) :: a.entries;
+	}
+	return (a, nil);
+}
+
+aclperm(a: ref Acl, user, coll: string): string
+{
+	if(user == "" || user == "local")
+		return "rw";
+	if(a == nil || !a.present)
+		return "";
+	best := "";
+	for(l := a.entries; l != nil; l = tl l){
+		e := hd l;
+		if((e.t0 == "*" || e.t0 == user) &&
+		   (e.t1 == "*" || e.t1 == coll)){
+			if(strstr(e.t2, "w") >= 0)
+				return "rw";
+			best = "r";
+		}
+	}
+	return best;
+}
+
+bind(a: ref Acl, user, path, method: string): int
+{
+	if(method == "OPTIONS")
+		return 200;
+	prefix: con "/calendars/";
+	if(len path <= len prefix || path[0:len prefix] != prefix)
+		return 404;
+	rest := path[len prefix:];
+	parts: array of string;
+	last := 0;
+	for(i := 0; i <= len rest; i++)
+		if(i == len rest || rest[i] == '/'){
+			parts = addstr(parts, rest[last:i]);
+			last = i+1;
+		}
+	if(len parts < 3 || parts[0] == "" || parts[1] == "")
+		return 404;
+	if(parts[0] != user)
+		return 404;
+	coll := parts[1];
+	perm := aclperm(a, user, coll);
+	write := method == "PUT" || method == "DELETE" ||
+		method == "PROPPATCH" || method == "MKCALENDAR" || method == "MKCOL";
+	if(write){
+		if(strstr(perm, "w") < 0)
+			return 403;
+	}else if(strstr(perm, "r") < 0)
+		return 403;
+	return 200;
+}
