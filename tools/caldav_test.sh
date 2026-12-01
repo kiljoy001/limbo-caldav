@@ -1,0 +1,129 @@
+#!/bin/sh
+# Start a local Radicale, run t/caldav_test.dis against it, stop it.
+#
+# The test is skipped when /tmp/opencode/caldav.conf is absent, so plain
+# `limbtest /t` needs no server.  This harness writes that file, so the
+# CalDAV client tests run for real and against a fresh, temporary store.
+#
+# Layout: Radicale and its data live under /tmp/opencode; the config the
+# test reads is inside the emu root (build/root/tmp/opencode).
+
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+ref=$repo/.ref/infernode-bin
+root=$repo/build/root
+port=${CALDAV_PORT:-52321}
+user=ann
+pass=secret
+tmp=$(mktemp -d /tmp/opencode/caldav-test.XXXXXX)
+pid=
+clean=
+
+cleanup()
+{
+	if [ -n "$pid" ]; then
+		kill "$pid" 2>/dev/null || true
+		wait "$pid" 2>/dev/null || true
+	fi
+	if [ -n "$clean" ]; then
+		rm -rf "$tmp"
+		rm -f "$root/tmp/opencode/caldav.conf"
+	fi
+}
+trap cleanup EXIT INT TERM
+
+if [ ! -x "$repo/.venv/bin/python" ]; then
+	echo "caldav_test: $repo/.venv/bin/python is missing" >&2
+	exit 1
+fi
+if [ ! -d /home/scott/Repo/radicale/radicale ]; then
+	echo "caldav_test: /home/scott/Repo/radicale is missing" >&2
+	exit 1
+fi
+
+mkdir -p "$tmp/data"
+hash=$("$repo/.venv/bin/python" -c \
+	'import bcrypt; print(bcrypt.hashpw(b"secret", bcrypt.gensalt()).decode())')
+printf '%s:%s\n' "$user" "$hash" > "$tmp/users"
+
+cat > "$tmp/config" <<EOF
+[server]
+hosts = 127.0.0.1:$port
+max_connections = 8
+
+[auth]
+type = htpasswd
+htpasswd_filename = $tmp/users
+htpasswd_encryption = bcrypt
+
+[rights]
+type = owner_only
+
+[storage]
+type = multifilesystem
+filesystem_folder = $tmp/data
+
+[logging]
+level = warning
+EOF
+
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/home/scott/Repo/radicale \
+	"$repo/.venv/bin/python" -m radicale --config "$tmp/config" \
+	> "$tmp/radicale.log" 2>&1 &
+pid=$!
+clean=1
+
+ready=0
+n=0
+while [ "$n" -lt 100 ]; do
+	if curl -sf -u "$user:$pass" -o /dev/null \
+		-X PROPFIND -H 'Depth: 0' -H 'Content-Type: application/xml' \
+		--data '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>' \
+		"http://127.0.0.1:$port/"; then
+		ready=1
+		break
+	fi
+	n=$((n + 1))
+	sleep 0.1
+done
+if [ "$ready" -ne 1 ]; then
+	echo "caldav_test: Radicale did not start" >&2
+	tail -n 20 "$tmp/radicale.log" >&2 || true
+	exit 1
+fi
+
+code=$(curl -s -u "$user:$pass" -o /dev/null -w '%{http_code}' \
+	-X MKCALENDAR -H 'Content-Type: application/xml' \
+	--data '<C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:set><D:prop><D:displayname>Test</D:displayname></D:prop></D:set></C:mkcalendar>' \
+	"http://127.0.0.1:$port/$user/cal/")
+case $code in
+201|405) ;;
+*)
+	echo "caldav_test: MKCALENDAR returned $code" >&2
+	exit 1
+	;;
+esac
+
+mkdir -p "$root/tmp/opencode" "$root/dis/lib" "$root/t"
+cat > "$root/tmp/opencode/caldav.conf" <<EOF
+url=http://127.0.0.1:$port/$user/cal/
+user=$user
+pass=$pass
+EOF
+
+cp "$repo/module/caldav.m" "$root/module/"
+
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/dis/lib/caldav.dis" \
+	"$repo/appl/lib/caldav.b"
+"$ref/limbo" -I "$ref/module" -I "$repo/module" -o "$root/t/caldav_test.dis" \
+	"$repo/t/caldav_test.b"
+
+log=$tmp/tests.log
+set +e
+"$root/emu" -r "$root" /dis/sh.dis -c '/dis/limbtest.dis /t/caldav_test.dis' \
+	> "$log" 2>&1
+status=$?
+set -e
+tail -n 40 "$log"
+exit $status

@@ -1107,6 +1107,9 @@ Caldav: module
 
 	Client: adt {
 		col:	ref Collection;
+		cred:	ref Cred;		# for reauthentication
+		ms:	int;			# whole-exchange deadline
+		auth:	string;			# Authorization header value
 		discover:	fn(c: self ref Client): (string, string);
 		calendars:	fn(c: self ref Client): (array of ref Info, string);
 		query:		fn(c: self ref Client, comp: string): (array of ref Change, string);
@@ -1125,6 +1128,14 @@ Caldav: module
 
 `put`'s `ifmatch` is the header value: `*` means `If-None-Match: *`
 for create; anything else is `If-Match`.
+
+Errors are strings whose prefix names the class: `offline:` (no
+connection or timeout), `auth:` (401/403), `conflict:` (409/412),
+`parse:` (bad URL, XML or sync token), `storage:` (404/405/413/415/5xx)
+and, for anything else, protocol.  `errclass` reads the prefix; the
+empty string is `Eok`.  The client reads multistatus with a small
+namespace-insensitive scanner for now; `xmlutil` replaces it when the
+server needs the strict parser.
 
 ### 8.8 `xmlutil.m`
 

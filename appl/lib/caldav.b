@@ -1,0 +1,616 @@
+implement Caldav;
+
+# CalDAV client over HTTP: discovery and calendar listing now; the
+# REPORT and write paths follow.  Responses are parsed by a small
+# namespace-insensitive reader, enough for the multistatus shapes a
+# CalDAV server sends; module/xmlutil.m will replace it when the server
+# needs a full parser.
+
+include "sys.m";
+	sys: Sys;
+
+include "draw.m";
+
+include "webclient.m";
+	webclient: Webclient;
+	Response, Header: import webclient;
+
+include "caldav.m";
+
+MaxBody: con 16*1024*1024;
+
+XNode: adt {
+	name:	string;		# local name, prefix removed
+	text:	string;
+	kids:	list of ref XNode;
+};
+
+Ms: adt {
+	href:	string;
+	etag:	string;
+	status:	string;		# the response's own status, for a deletion
+	data:	string;		# calendar-data
+	displayname:	string;
+	ctag:	string;
+	token:	string;
+	principal:	string;
+	home:	string;
+	collection:	int;
+	calendar:	int;
+};
+
+strstr(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
+hassuffix(s, suf: string): int
+{
+	return len s >= len suf && s[len s-len suf:] == suf;
+}
+
+xlocal(s: string): string
+{
+	i := strstr(s, ":");
+	if(i >= 0)
+		return s[i+1:];
+	return s;
+}
+
+xspace(c: int): int
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+xstarts(data: array of byte, i: int, s: string): int
+{
+	if(i+len s > len data)
+		return 0;
+	for(k := 0; k < len s; k++)
+		if(data[i+k] != byte s[k])
+			return 0;
+	return 1;
+}
+
+utf8(cp: int): string
+{
+	if(cp < 16r80)
+		return string cp;
+	if(cp < 16r800)
+		return string (16rC0 | (cp >> 6)) + string (16r80 | (cp & 16r3F));
+	if(cp < 16r10000)
+		return string (16rE0 | (cp >> 12)) + string (16r80 | ((cp >> 6) & 16r3F)) +
+			string (16r80 | (cp & 16r3F));
+	return string (16rF0 | (cp >> 18)) + string (16r80 | ((cp >> 12) & 16r3F)) +
+		string (16r80 | ((cp >> 6) & 16r3F)) + string (16r80 | (cp & 16r3F));
+}
+
+hexval(c: int): int
+{
+	if(c >= '0' && c <= '9')
+		return c - '0';
+	if(c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if(c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return 0;
+}
+
+xdec(s: string): string
+{
+	out := "";
+	i := 0;
+	while(i < len s){
+		if(s[i] != '&'){
+			out += s[i:i+1];
+			i++;
+			continue;
+		}
+		j := i+1;
+		while(j < len s && s[j] != ';')
+			j++;
+		if(j >= len s){
+			out += s[i:i+1];
+			i++;
+			continue;
+		}
+		ent := s[i+1:j];
+		case ent {
+		"amp" => out += "&";
+		"lt" => out += "<";
+		"gt" => out += ">";
+		"quot" => out += "\"";
+		"apos" => out += "'";
+		* =>
+			if(len ent > 1 && ent[0] == '#'){
+				cp := 0;
+				k := 1;
+				if(ent[1] == 'x' || ent[1] == 'X')
+					k = 2;
+				for(; k < len ent; k++)
+					if(ent[0] == '#' && len ent > 1 && (ent[1] == 'x' || ent[1] == 'X'))
+						cp = cp*16 + hexval(ent[k]);
+					else
+						cp = cp*10 + hexval(ent[k]);
+				out += utf8(cp);
+			}else
+				out += s[i:j+1];
+		}
+		i = j+1;
+	}
+	return out;
+}
+
+xparse(data: array of byte): (ref XNode, string)
+{
+	root := ref XNode("", "", nil);
+	stack := root :: nil;
+	n := len data;
+	i := 0;
+	nodes := 0;
+	while(i < n){
+		if(data[i] != byte '<'){
+			j := i;
+			while(j < n && data[j] != byte '<')
+				j++;
+			cur := hd stack;
+			cur.text += xdec(string data[i:j]);
+			i = j;
+			continue;
+		}
+		if(xstarts(data, i, "<!--")){
+			j := i+4;
+			while(j+3 <= n && !xstarts(data, j, "-->"))
+				j++;
+			if(j+3 > n)
+				return (nil, "parse: unterminated comment");
+			i = j+3;
+			continue;
+		}
+		if(xstarts(data, i, "<![CDATA[")){
+			j := i+9;
+			while(j+3 <= n && !xstarts(data, j, "]]>"))
+				j++;
+			if(j+3 > n)
+				return (nil, "parse: unterminated CDATA");
+			cur := hd stack;
+			cur.text += string data[i+9:j];
+			i = j+3;
+			continue;
+		}
+		if(xstarts(data, i, "<?")){
+			j := i+2;
+			while(j+2 <= n && !xstarts(data, j, "?>"))
+				j++;
+			if(j+2 > n)
+				return (nil, "parse: unterminated processing instruction");
+			i = j+2;
+			continue;
+		}
+		if(i+1 < n && data[i+1] == byte '/'){
+			j := i+2;
+			while(j < n && data[j] != byte '>')
+				j++;
+			if(j >= n)
+				return (nil, "parse: unterminated end tag");
+			name := xlocal(string data[i+2:j]);
+			if(len stack <= 1)
+				return (nil, "parse: unexpected end tag " + name);
+			if(xlocal((hd stack).name) != name)
+				return (nil, "parse: mismatched end tag " + name);
+			stack = tl stack;
+			i = j+1;
+			continue;
+		}
+		if(i+1 < n && data[i+1] == byte '!')
+			return (nil, "parse: declaration not allowed");
+		j := i+1;
+		while(j < n && data[j] != byte '>' && data[j] != byte '/' && !xspace(int data[j]))
+			j++;
+		if(j >= n)
+			return (nil, "parse: unterminated tag");
+		name := string data[i+1:j];
+		selfclose := 0;
+		while(j < n && data[j] != byte '>'){
+			c := int data[j];
+			if(c == '"' || c == '\''){
+				j++;
+				while(j < n && int data[j] != c)
+					j++;
+				if(j < n)
+					j++;
+				continue;
+			}
+			if(c == '/')
+				selfclose = 1;
+			j++;
+		}
+		if(j >= n)
+			return (nil, "parse: unterminated tag");
+		node := ref XNode(xlocal(name), "", nil);
+		nodes++;
+		if(nodes > 100000)
+			return (nil, "parse: too many nodes");
+		cur := hd stack;
+		cur.kids = node :: cur.kids;
+		if(!selfclose){
+			stack = node :: stack;
+			if(len stack > 64)
+				return (nil, "parse: too deep");
+		}
+		i = j+1;
+	}
+	if(len stack != 1)
+		return (nil, "parse: unclosed element");
+	return (root, nil);
+}
+
+xchild(n: ref XNode, name: string): ref XNode
+{
+	if(n == nil)
+		return nil;
+	for(l := n.kids; l != nil; l = tl l)
+		if((hd l).name == name)
+			return hd l;
+	return nil;
+}
+
+xdesc(n: ref XNode, name: string): ref XNode
+{
+	if(n == nil)
+		return nil;
+	if(n.name == name)
+		return n;
+	for(l := n.kids; l != nil; l = tl l){
+		d := xdesc(hd l, name);
+		if(d != nil)
+			return d;
+	}
+	return nil;
+}
+
+xtrim(s: string): string
+{
+	i := 0;
+	while(i < len s && xspace(s[i]))
+		i++;
+	j := len s;
+	while(j > i && xspace(s[j-1]))
+		j--;
+	return s[i:j];
+}
+
+xtext(n: ref XNode): string
+{
+	if(n == nil)
+		return "";
+	return xtrim(n.text);
+}
+
+xmsgs(root: ref XNode): (list of ref Ms, string)
+{
+	if(root == nil)
+		return (nil, "parse: no document");
+	if(root.name != "multistatus"){
+		root = xchild(root, "multistatus");
+		if(root == nil)
+			return (nil, "parse: no multistatus");
+	}
+	mslist: list of ref Ms;
+	for(l := root.kids; l != nil; l = tl l){
+		r := hd l;
+		if(r.name != "response")
+			continue;
+		m := ref Ms("", "", "", "", "", "", "", "", "", 0, 0);
+		m.href = xtext(xchild(r, "href"));
+		m.status = xtext(xchild(r, "status"));
+		for(pl := r.kids; pl != nil; pl = tl pl){
+			ps := hd pl;
+			if(ps.name != "propstat")
+				continue;
+			if(strstr(xtext(xchild(ps, "status")), "200") < 0)
+				continue;
+			prop := xchild(ps, "prop");
+			if(prop == nil)
+				continue;
+			if(m.etag == "")
+				m.etag = xtext(xchild(prop, "getetag"));
+			if(m.data == ""){
+				d := xchild(prop, "calendar-data");
+				if(d != nil)
+					m.data = d.text;
+			}
+			if(m.displayname == "")
+				m.displayname = xtext(xchild(prop, "displayname"));
+			if(m.ctag == "")
+				m.ctag = xtext(xchild(prop, "getctag"));
+			if(m.token == "")
+				m.token = xtext(xchild(prop, "sync-token"));
+			rt := xchild(prop, "resourcetype");
+			if(rt != nil){
+				if(xchild(rt, "collection") != nil)
+					m.collection = 1;
+				if(xchild(rt, "calendar") != nil)
+					m.calendar = 1;
+			}
+			if(m.principal == ""){
+				p := xchild(prop, "current-user-principal");
+				if(p != nil)
+					m.principal = xtext(xdesc(p, "href"));
+			}
+			if(m.home == ""){
+				h := xchild(prop, "calendar-home-set");
+				if(h != nil)
+					m.home = xtext(xdesc(h, "href"));
+			}
+		}
+		mslist = m :: mslist;
+	}
+	return (mslist, nil);
+}
+
+origin(url: string): string
+{
+	i := strstr(url, "://");
+	if(i < 0)
+		return "";
+	j := i+3;
+	while(j < len url && url[j] != '/')
+		j++;
+	return url[0:j];
+}
+
+resolve(base, href: string): string
+{
+	if(href == "")
+		return "";
+	if(strstr(href, "://") > 0)
+		return href;
+	if(href[0] == '/')
+		return origin(base) + href;
+	if(hassuffix(base, "/"))
+		return base + href;
+	return base + "/" + href;
+}
+
+B64: con "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+b64(s: string): string
+{
+	out := "";
+	i := 0;
+	while(i < len s){
+		n := int s[i] << 16;
+		have := 1;
+		if(i+1 < len s){
+			n |= int s[i+1] << 8;
+			have = 2;
+		}
+		if(i+2 < len s){
+			n |= int s[i+2];
+			have = 3;
+		}
+		out += B64[(n >> 18) & 16r3F:][0:1];
+		out += B64[(n >> 12) & 16r3F:][0:1];
+		if(have > 1)
+			out += B64[(n >> 6) & 16r3F:][0:1];
+		else
+			out += "=";
+		if(have > 2)
+			out += B64[n & 16r3F:][0:1];
+		else
+			out += "=";
+		i += 3;
+	}
+	return out;
+}
+
+autherr(resp: ref Response): string
+{
+	return "auth: " + string resp.statuscode + " " + resp.status;
+}
+
+call(c: ref Client, method, url: string, hdrs: list of Header,
+	body: array of byte): (ref Response, string)
+{
+	h := hdrs;
+	if(c.auth != "")
+		h = Header("Authorization", c.auth) :: h;
+	(resp, err) := webclient->requestbounded(method, url, h, body, 0, c.ms, MaxBody);
+	if(resp == nil){
+		if(err == nil)
+			err = "request failed";
+		return (nil, "offline: " + err);
+	}
+	return (resp, nil);
+}
+
+parsebody(resp: ref Response, what: string): (ref XNode, string)
+{
+	(tree, err) := xparse(resp.body);
+	if(tree == nil)
+		return (nil, err);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, merr);
+	# A multistatus with no responses is still a valid answer.
+	return (tree, nil);
+}
+
+pf(c: ref Client, url: string, depth: int, body: string): (ref XNode, string)
+{
+	(resp, err) := call(c, "PROPFIND", url,
+		Header("Depth", string depth) ::
+		Header("Content-Type", "application/xml; charset=utf-8") :: nil,
+		array of byte body);
+	if(resp == nil)
+		return (nil, err);
+	if(resp.statuscode == 401 || resp.statuscode == 403)
+		return (nil, autherr(resp));
+	if(resp.statuscode != 207)
+		return (nil, "proto: PROPFIND " + string resp.statuscode + " " + resp.status);
+	(tree, perr) := parsebody(resp, "PROPFIND");
+	if(tree == nil)
+		return (nil, perr);
+	return (tree, nil);
+}
+
+open(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string)
+{
+	sys = load Sys Sys->PATH;
+	webclient = load Webclient Webclient->PATH;
+	if(webclient == nil)
+		return (nil, "offline: webclient is not installed");
+	if((err := webclient->init()) != "")
+		return (nil, "offline: " + err);
+	if(col == nil || col.url == "")
+		return (nil, "parse: no collection url");
+	if(origin(col.url) == "")
+		return (nil, "parse: not an http url: " + col.url);
+	auth := "";
+	if(cred != nil)
+		auth = "Basic " + b64(cred.user + ":" + cred.pass);
+	return (ref Client(col, cred, ms, auth), nil);
+}
+
+Client.discover(c: self ref Client): (string, string)
+{
+	base := origin(c.col.url);
+	if(base == "")
+		return ("", "parse: no origin in url");
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<D:propfind xmlns:D=\"DAV:\"><D:prop>" +
+		"<D:current-user-principal/></D:prop></D:propfind>";
+	(tree, err) := pf(c, base + "/", 0, body);
+	if(tree == nil)
+		return ("", err);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return ("", merr);
+	pu := "";
+	for(l := msgs; l != nil; l = tl l)
+		if((hd l).principal != "")
+			pu = (hd l).principal;
+	if(pu == "")
+		return ("", "proto: no current-user-principal");
+	purl := resolve(base + "/", pu);
+	body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop>" +
+		"<C:calendar-home-set/></D:prop></D:propfind>";
+	(tree, err) = pf(c, purl, 0, body);
+	if(tree == nil)
+		return ("", err);
+	(msgs, merr) = xmsgs(tree);
+	if(merr != nil)
+		return ("", merr);
+	home := "";
+	for(l2 := msgs; l2 != nil; l2 = tl l2)
+		if((hd l2).home != "")
+			home = (hd l2).home;
+	if(home == "")
+		return ("", "proto: no calendar-home-set");
+	hu := resolve(purl, home);
+	return (hu, nil);
+}
+
+Client.calendars(c: self ref Client): (array of ref Info, string)
+{
+	(home, err) := c.discover();
+	if(home == "")
+		return (nil, err);
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"" +
+		" xmlns:CS=\"http://calendarserver.org/ns/\"><D:prop>" +
+		"<D:resourcetype/><D:displayname/><D:sync-token/><CS:getctag/>" +
+		"</D:prop></D:propfind>";
+	(tree, perr) := pf(c, home, 1, body);
+	if(tree == nil)
+		return (nil, perr);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, merr);
+	infos: array of ref Info;
+	for(l := msgs; l != nil; l = tl l){
+		m := hd l;
+		if(!m.calendar || m.href == "")
+			continue;
+		u := resolve(home, m.href);
+		if(u == home || u == home + "/")
+			continue;
+		name := m.displayname;
+		if(name == "")
+			name = pathname(u);
+		infos = addinfo(infos, ref Info(u, name, m.ctag, m.token));
+	}
+	return (infos, nil);
+}
+
+pathname(u: string): string
+{
+	s := u;
+	while(hassuffix(s, "/"))
+		s = s[0:len s-1];
+	i := len s;
+	while(i > 0 && s[i-1] != '/')
+		i--;
+	return s[i:];
+}
+
+addinfo(a: array of ref Info, i: ref Info): array of ref Info
+{
+	n := array[len a + 1] of ref Info;
+	n[0:] = a;
+	n[len a] = i;
+	return n;
+}
+
+Client.query(c: self ref Client, comp: string): (array of ref Change, string)
+{
+	return (nil, "proto: not implemented");
+}
+
+Client.multiget(c: self ref Client, hrefs: array of string): (array of ref Item, string)
+{
+	return (nil, "proto: not implemented");
+}
+
+Client.sync(c: self ref Client, token: string): (array of ref Change, string, string)
+{
+	return (nil, "", "proto: not implemented");
+}
+
+Client.get(c: self ref Client, href: string): (ref Item, string)
+{
+	return (nil, "proto: not implemented");
+}
+
+Client.put(c: self ref Client, href: string, data: array of byte,
+	ifmatch: string): (string, string)
+{
+	return ("", "proto: not implemented");
+}
+
+Client.delete(c: self ref Client, href, ifmatch: string): string
+{
+	return "proto: not implemented";
+}
+
+errclass(err: string): int
+{
+	if(err == nil || err == "")
+		return Eok;
+	if(strstr(err, "offline:") == 0)
+		return Eoffline;
+	if(strstr(err, "auth:") == 0)
+		return Eauth;
+	if(strstr(err, "conflict:") == 0)
+		return Econflict;
+	if(strstr(err, "parse:") == 0)
+		return Eparse;
+	if(strstr(err, "storage:") == 0)
+		return Estorage;
+	return Eproto;
+}
