@@ -1601,7 +1601,10 @@ An embedded `VTIMEZONE` overrides tzdata for its `TZID`.  Each
 the query window and sorted.  A component with no usable transition is
 ignored, so an unknown TZID still falls back to tzdata and then errors.
 There is no POSIX tail for a custom zone; the last transition's offset
-persists.
+persists.  `expand` is not re-entrant: embedded zones live in a
+module-global list rebuilt at each call, which is safe because the
+single-threaded disvm runs one expansion at a time; a concurrent server
+would pass the zone set as a parameter instead.
 
 The RFC 5545 work is as specified in §8.1.  `BYHOUR`, `BYMINUTE` and
 `BYSECOND` expand the times within each selected day; `BYSETPOS` is

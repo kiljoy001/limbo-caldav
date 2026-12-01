@@ -849,6 +849,36 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
+	# A DTSTART that cannot be parsed must report its error, not be
+	# swallowed and dereference a nil stamp.
+	badtz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:badtz\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART;TZID=No/Such_Zone:20260115T090000\r\n"+
+		"DTEND;TZID=No/Such_Zone:20260115T100000\r\n"+
+		"SUMMARY:Bad zone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte badtz);
+	t.assert(err == nil, "parse bad tzid: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err != nil, "bad TZID expansion is an error");
+	}
+
+	# A gen error with no starts (a zone with no transitions, used by an
+	# RRULE over a UTC DTSTART) must be reported, not hidden by the
+	# starts-empty case.
+	badzone := ref tz->Zone("NoTransitions", nil, nil);
+	genbad := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:genbad\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:No zone\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte genbad);
+	t.assert(err == nil, "parse gen bad: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, badzone, big 0, big 2000000000, 100);
+		t.assert(err != nil, "gen error with no starts is reported");
+	}
+
 	finish(t);
 }
 

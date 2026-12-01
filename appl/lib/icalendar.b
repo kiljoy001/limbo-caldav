@@ -10,7 +10,10 @@ stderr: ref Sys->FD;
 tz: Tz;
 
 # VTIMEZONE components in the calendar being expanded override tzdata
-# for their TZID.  The list is rebuilt at each expand.
+# for their TZID.  The list is rebuilt at each expand.  expand is not
+# re-entrant: it fills this module-global list, so two expansions on one
+# module instance must not overlap.  The single-threaded disvm runs one
+# at a time; a future concurrent server would make the list a parameter.
 customzones: list of (string, ref Tz->Zone);
 
 zonefor(name: string): (ref Tz->Zone, string)
@@ -995,13 +998,14 @@ loadvtimezones(cal: ref Cal, t1: big)
 				(r, rerr) := parse_rrule(rp.value);
 				if(rerr == nil){
 					(civ, cerr) := tz->utc().utc2local(t1);
-					cerr = cerr;
-					end := big days(civ.y + 2, 1, 1) * big 86400;
-					(ls, gerr) := gen(r, base, tz->utc(), end, 5000);
-					if(gerr == nil)
-						for(q := 0; q < len ls; q++)
-							trans = addtrans(trans, ref Tz->Transition(
-								ls[q] - big foff, toff, isdst, tname));
+					if(cerr == nil){
+						end := big days(civ.y + 2, 1, 1) * big 86400;
+						(ls, gerr) := gen(r, base, tz->utc(), end, 5000);
+						if(gerr == nil)
+							for(q := 0; q < len ls; q++)
+								trans = addtrans(trans, ref Tz->Transition(
+									ls[q] - big foff, toff, isdst, tname));
+					}
 				}
 			}
 			for(rl := sc.all("RDATE"); rl != nil; rl = tl rl){
@@ -1065,7 +1069,6 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 		if(sp == nil)
 			continue;
 		(st, err) := parse_stamp(sp, zone);
-		if(sp.param("TZID") == "Custom/Eastern")
 		if(err != nil)
 			return (res, err);
 		allday := (st.kind == DkDate);
@@ -1097,7 +1100,6 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			if(err != nil)
 				return (res, err);
 			(starts, err) = gen(r, st, ezone, t1 + big 86400, limit+1);
-			if(len starts > 0)
 			if(err != nil)
 				return (res, err);
 		}else
