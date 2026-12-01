@@ -1611,8 +1611,11 @@ The RFC 5545 work is as specified in §8.1.  `BYHOUR`, `BYMINUTE` and
 applied after that time expansion, to the ordered instances of the
 period, and before the DTSTART filter.  A `RECURRENCE-ID` override
 carries its own `DTSTART`/`DTEND`/`SUMMARY`/`LOCATION`/`STATUS`;
-`RANGE=THISANDFUTURE` is a named unsupported error, not a silent single
-override.
+`RANGE=THISANDFUTURE` moves the named occurrence and every later one by
+the exception's DTSTART delta; its DTEND/DURATION sets the new length
+when present and its SUMMARY/LOCATION/STATUS apply from that point.  A
+later THISANDFUTURE supersedes an earlier one from its own start, and a
+single override still wins for its instance.
 
 The server adds one requirement: `calendar-query` time-range filtering
 must be correct for recurring masters, and `C:expand` must produce the
@@ -1703,7 +1706,7 @@ Tests are Limbo programs on `module/testing.m`, run by `limbtest`
 | `WKST` | weekly `INTERVAL=2`; `BYWEEKNO` |
 | `UNTIL`/`COUNT` | inclusive; UTC `UNTIL` vs zoned `DTSTART`; `COUNT` with `EXDATE`; both (warning) |
 | `RDATE`/`EXDATE` | duplicate, `PERIOD`, first instance |
-| Overrides | `RECURRENCE-ID` changed fields; `RANGE=THISANDFUTURE` is a named unsupported error in v1 |
+| Overrides | `RECURRENCE-ID` changed fields; `RANGE=THISANDFUTURE` shifts this and later instances; later ranges supersede; single overrides still win |
 | Forms | all-day, floating, UTC, `TZID`; `DURATION` vs `DTEND` |
 | Shape | zero-length, overlapping, multi-day, exclusive all-day end |
 | Limits | pathological rule hits the cap and returns an error |
@@ -2011,7 +2014,7 @@ encoder respects it.
 | `ctl sync` | Queues a request; `localcron` runs `calsync`.  It never starts a process from `calsrv`/`caldev`. |
 | Tasks | `tasks/` in `caldev` (raw VTODO, index, date views); no separate service in v1. |
 | DST | As written: gap uses the prior offset, overlap uses `fold=0`, all-day is local, day boundaries from actual instants. |
-| `RANGE=THISANDFUTURE` | As the design states: not in v1; a named unsupported error. |
+| `RANGE=THISANDFUTURE` | Supported: shift this and later instances, latest range wins, single overrides still apply. |
 | tzdata | Full IANA set shipped; source is an input not in `.ref`; size recorded at generation. |
 | UID filenames | Percent-encoded, with a SHA-256 fallback over `NAMEMAX`. |
 | Radicale | Run from `.ref/radicale` with `PYTHONPATH`; loopback oracle only, never a dependency. |

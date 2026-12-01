@@ -783,22 +783,6 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
-	# RANGE=THISANDFUTURE is a named unsupported error, not a silent
-	# single override.
-	rg := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
-		"UID:rg\r\nDTSTAMP:20260101T000000Z\r\n"+
-		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
-		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Base\r\nEND:VEVENT\r\n"+
-		"BEGIN:VEVENT\r\nUID:rg\r\nDTSTAMP:20260101T000000Z\r\n"+
-		"RECURRENCE-ID;RANGE=THISANDFUTURE:20260102T090000Z\r\n"+
-		"DTSTART:20260102T140000Z\r\nDTEND:20260102T150000Z\r\n"+
-		"SUMMARY:Range\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-	(cal, err) = ical->parse(array of byte rg);
-	if(cal != nil){
-		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
-		t.assert(err != nil && strstr(err, "THISANDFUTURE") >= 0, "RANGE=THISANDFUTURE refused");
-	}
-
 	# Embedded VTIMEZONE overrides tzdata for its TZID.
 	vt := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\n"+
 		"TZID:Custom/Fixed\r\nBEGIN:STANDARD\r\n"+
@@ -877,6 +861,73 @@ init(nil: ref Draw->Context, nil: list of string)
 	if(cal != nil){
 		(inst, err) = ical->expand(cal, badzone, big 0, big 2000000000, 100);
 		t.assert(err != nil, "gen error with no starts is reported");
+	}
+
+	# RANGE=THISANDFUTURE moves this occurrence and the ones after it;
+	# a later single override still wins for its instance.
+	rtf := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rtf\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=6\r\nSUMMARY:Base\r\nEND:VEVENT\r\n"+
+		"BEGIN:VEVENT\r\nUID:rtf\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID;RANGE=THISANDFUTURE:20260103T090000Z\r\n"+
+		"DTSTART:20260103T140000Z\r\nDTEND:20260103T150000Z\r\n"+
+		"SUMMARY:Later\r\nLOCATION:Later room\r\nSTATUS:CONFIRMED\r\n"+
+		"END:VEVENT\r\nBEGIN:VEVENT\r\nUID:rtf\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID:20260105T090000Z\r\n"+
+		"DTSTART:20260105T100000Z\r\nDTEND:20260105T110000Z\r\n"+
+		"SUMMARY:One\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rtf);
+	t.assert(err == nil, "parse range future: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand range future: "+err);
+		t.asserteq(len inst, 6, "range future count");
+		if(len inst == 6){
+			t.asserteq(int inst[0].start, 1767258000, "range before");
+			t.asserteq(int inst[1].start, 1767344400, "range before 2");
+			t.asserteq(int inst[2].start, 1767448800, "range at");
+			t.asserteq(int inst[2].end, 1767452400, "range end");
+			t.assertseq(inst[2].summary, "Later", "range summary");
+			t.assertseq(inst[2].location, "Later room", "range location");
+			t.assertseq(inst[2].status, "CONFIRMED", "range status");
+			t.asserteq(int inst[3].start, 1767535200, "range after");
+			t.assertseq(inst[3].summary, "Later", "range after summary");
+			t.asserteq(int inst[4].start, 1767607200, "single after range");
+			t.assertseq(inst[4].summary, "One", "single after range summary");
+			t.asserteq(int inst[5].start, 1767708000, "range after single");
+			t.assertseq(inst[5].summary, "Later", "range after single summary");
+		}
+	}
+
+	# A later THISANDFUTURE supersedes an earlier one from its point.
+	rtf2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rtf2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Base\r\nEND:VEVENT\r\n"+
+		"BEGIN:VEVENT\r\nUID:rtf2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID;RANGE=THISANDFUTURE:20260102T090000Z\r\n"+
+		"DTSTART:20260102T100000Z\r\nDTEND:20260102T110000Z\r\n"+
+		"SUMMARY:A\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:rtf2\r\n"+
+		"DTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID;RANGE=THISANDFUTURE:20260104T090000Z\r\n"+
+		"DTSTART:20260104T160000Z\r\nDTEND:20260104T170000Z\r\n"+
+		"SUMMARY:B\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rtf2);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand range two: "+err);
+		t.asserteq(len inst, 5, "range two count");
+		if(len inst == 5){
+			t.asserteq(int inst[0].start, 1767258000, "range two base");
+			t.asserteq(int inst[1].start, 1767348000, "range two A");
+			t.assertseq(inst[1].summary, "A", "range two A summary");
+			t.asserteq(int inst[2].start, 1767434400, "range two A next");
+			t.asserteq(int inst[3].start, 1767542400, "range two B");
+			t.assertseq(inst[3].summary, "B", "range two B summary");
+			t.asserteq(int inst[4].start, 1767628800, "range two B next");
+		}
 	}
 
 	finish(t);

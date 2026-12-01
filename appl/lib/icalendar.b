@@ -1036,6 +1036,16 @@ loadvtimezones(cal: ref Cal, t1: big)
 	}
 }
 
+RangeX: adt {
+	uid:	string;
+	rec:	big;
+	delta:	big;
+	dur:	big;
+	hasdur:	int;
+	allday:	int;
+	c:	ref Comp;
+};
+
 expand(cal: ref Cal, zone: ref Tz->Zone,
        from, t1: big, limit: int): (array of ref Instance, string)
 {
@@ -1050,15 +1060,39 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 	# collect masters and exceptions
 	masters: list of ref Comp;
 	excs: list of ref Comp;
+	ranges: list of ref RangeX;
 	for(l := cal.root.kids; l != nil; l = tl l){
 		c := hd l;
 		if(c.name != "VEVENT" && c.name != "VTODO")
 			continue;
 		if(c.get("RECURRENCE-ID") != nil){
 			rp := c.get("RECURRENCE-ID");
-			if(rp.param("RANGE") == "THISANDFUTURE")
-				return (res, "icalendar: RANGE=THISANDFUTURE unsupported");
-			excs = c :: excs;
+			if(rp.param("RANGE") == "THISANDFUTURE"){
+				(rid, e1) := parse_stamp(rp, zone);
+				if(e1 != nil)
+					return (res, e1);
+				sp2 := c.get("DTSTART");
+				if(sp2 == nil)
+					continue;
+				(ns, e2) := parse_stamp(sp2, zone);
+				if(e2 != nil)
+					return (res, e2);
+				rdur := big 0;
+				hasdur := 0;
+				if(c.get("DTEND") != nil){
+					(e3, e4) := stampsec(c, "DTEND", zone);
+					if(e4 != nil)
+						return (res, e4);
+					rdur = e3 - ns.sec;
+					hasdur = 1;
+				}else if(c.get("DURATION") != nil){
+					rdur = duration(c);
+					hasdur = 1;
+				}
+				ranges = ref RangeX(uid(c), rid.sec, ns.sec-rid.sec,
+					rdur, hasdur, ns.kind == DkDate, c) :: ranges;
+			}else
+				excs = c :: excs;
 		}
 		else
 			masters = c :: masters;
@@ -1169,30 +1203,49 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			}
 		}
 		for(i := 0; i < len starts; i++){
-			start := starts[i];
-			occend := ends[i];
+			origStart := starts[i];
+			origEnd := ends[i];
 			dup := 0;
 			for(k := 0; k < len ex; k++)
-				if(ex[k] == start)
+				if(ex[k] == origStart)
 					dup = 1;
 			if(dup)
 				continue;
-			# exception?
+			# single exception?
 			ec: ref Comp;
 			for(xl := excs; xl != nil; xl = tl xl){
 				rp2 := (hd xl).get("RECURRENCE-ID");
-				if(rp2 == nil)
+				if(rp2 == nil || uid(hd xl) != uid(c))
 					continue;
 				(rs2, rerr) := parse_stamp(rp2, zone);
-				if(rerr == nil && rs2.sec == start){
+				if(rerr == nil && rs2.sec == origStart){
 					ec = hd xl;
 					break;
 				}
 			}
+			# latest THISANDFUTURE whose start is at or before this one
+			rx: ref RangeX;
+			for(rl := ranges; rl != nil; rl = tl rl){
+				r := hd rl;
+				if(r.uid != uid(c) || r.rec > origStart)
+					continue;
+				if(rx == nil || r.rec > rx.rec)
+					rx = r;
+			}
+			start := origStart;
+			useend := origEnd;
 			use := c;
-			useend := occend;
 			useallday := allday;
 			recur := "";
+			if(rx != nil){
+				start = origStart + rx.delta;
+				use = rx.c;
+				useallday = rx.allday;
+				if(rx.hasdur)
+					useend = start + rx.dur;
+				else
+					useend = start + dur;
+			}
 			if(ec != nil){
 				use = ec;
 				sp2 := ec.get("DTSTART");
@@ -1217,7 +1270,7 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 			if(iend == start)
 				iend = start + big 1;
 			if(start >= t1)
-				break;
+				continue;
 			if(iend <= from)
 				continue;
 			if(len res >= limit)
