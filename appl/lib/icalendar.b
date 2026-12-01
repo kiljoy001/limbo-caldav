@@ -700,37 +700,13 @@ gen(r: ref Rrule, start: ref Stamp, zone: ref Tz->Zone,
 			}
 			cands = f;
 		}
-		# BYSETPOS
-		if(len r.bysetpos > 0 && len cands > 0){
-			# sort simple
-			for(i = 0; i < len cands; i++)
-				for(j = i+1; j < len cands; j++)
-					if(cands[j] < cands[i]){
-						t := cands[i]; cands[i] = cands[j]; cands[j] = t;
-					}
-			f: array of int;
-			for(i = 0; i < len r.bysetpos; i++){
-				p := r.bysetpos[i];
-				idx := p-1;
-				if(p < 0)
-					idx = len cands + p;
-				if(idx >= 0 && idx < len cands)
-					f = addint(f, cands[idx]);
-			}
-			cands = f;
-		}
-		# sort candidates and emit
-		for(i = 0; i < len cands; i++)
-			for(j := i+1; j < len cands; j++)
-				if(cands[j] < cands[i]){
-					t := cands[i]; cands[i] = cands[j]; cands[j] = t;
-				}
+		# day filters come before the times: BYSETPOS is applied to
+		# the instances of the period, after BYHOUR/BYMINUTE/BYSECOND.
+		daysel: array of int;
 		for(i = 0; i < len cands; i++){
 			day := cands[i];
 			(y, m, d) := civil(day);
 			wd := weekday(day);
-			if(len r.bymonth > 0 && !inarray(r.bymonth, m))
-				continue;
 			if(!monthdayok(y, m, d, r.bymday))
 				continue;
 			if(!dayok(y, m, d, wd, r.byday))
@@ -738,9 +714,60 @@ gen(r: ref Rrule, start: ref Stamp, zone: ref Tz->Zone,
 			yd := day - days(y,1,1);
 			if(!ydayok(y, yd, r.byyday))
 				continue;
-			(sec, zerr) := zone.local2utc(y, m, d, h, mi, se, 0);
-			if(zerr != nil)
-				return (res, zerr);
+			daysel = addint(daysel, day);
+		}
+		hs := r.byhour;
+		if(len hs == 0){
+			hs = array[1] of int;
+			hs[0] = start.h;
+		}
+		ms := r.bymin;
+		if(len ms == 0){
+			ms = array[1] of int;
+			ms[0] = start.mi;
+		}
+		ss := r.bysec;
+		if(len ss == 0){
+			ss = array[1] of int;
+			ss[0] = start.s;
+		}
+		insts: array of big;
+		for(i = 0; i < len daysel; i++){
+			(y, m, d) := civil(daysel[i]);
+			for(hi := 0; hi < len hs; hi++)
+				for(mi := 0; mi < len ms; mi++)
+					for(si := 0; si < len ss; si++){
+						(sec, zerr) := zone.local2utc(y, m, d,
+							hs[hi], ms[mi], ss[si], 0);
+						if(zerr != nil)
+							return (res, zerr);
+						insts = addbig(insts, sec);
+					}
+		}
+		for(i = 0; i < len insts; i++)
+			for(j = i+1; j < len insts; j++)
+				if(insts[j] < insts[i]){
+					t := insts[i]; insts[i] = insts[j]; insts[j] = t;
+				}
+		if(len r.bysetpos > 0 && len insts > 0){
+			sel: array of big;
+			for(i = 0; i < len r.bysetpos; i++){
+				p := r.bysetpos[i];
+				idx := p-1;
+				if(p < 0)
+					idx = len insts + p;
+				if(idx >= 0 && idx < len insts)
+					sel = addbig(sel, insts[idx]);
+			}
+			insts = sel;
+			for(i = 0; i < len insts; i++)
+				for(j = i+1; j < len insts; j++)
+					if(insts[j] < insts[i]){
+						t := insts[i]; insts[i] = insts[j]; insts[j] = t;
+					}
+		}
+		for(i = 0; i < len insts; i++){
+			sec := insts[i];
 			if(sec < start.sec)
 				continue;
 			if(r.until != nil && sec > r.until.sec)
@@ -885,8 +912,12 @@ expand(cal: ref Cal, zone: ref Tz->Zone,
 		c := hd l;
 		if(c.name != "VEVENT" && c.name != "VTODO")
 			continue;
-		if(c.get("RECURRENCE-ID") != nil)
+		if(c.get("RECURRENCE-ID") != nil){
+			rp := c.get("RECURRENCE-ID");
+			if(rp.param("RANGE") == "THISANDFUTURE")
+				return (res, "icalendar: RANGE=THISANDFUTURE unsupported");
 			excs = c :: excs;
+		}
 		else
 			masters = c :: masters;
 	}

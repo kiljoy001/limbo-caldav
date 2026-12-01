@@ -1588,9 +1588,17 @@ Floating times are displayed in the configured zone but never rewritten.
 
 ## 11. iCalendar core
 
-The RFC 5545 work is as specified in §8.1.  The server adds one
-requirement: `calendar-query` time-range filtering must be correct for
-recurring masters, and `C:expand` must produce the occurrence set.
+The RFC 5545 work is as specified in §8.1.  `BYHOUR`, `BYMINUTE` and
+`BYSECOND` expand the times within each selected day; `BYSETPOS` is
+applied after that time expansion, to the ordered instances of the
+period, and before the DTSTART filter.  A `RECURRENCE-ID` override
+carries its own `DTSTART`/`DTEND`/`SUMMARY`/`LOCATION`/`STATUS`;
+`RANGE=THISANDFUTURE` is a named unsupported error, not a silent single
+override.
+
+The server adds one requirement: `calendar-query` time-range filtering
+must be correct for recurring masters, and `C:expand` must produce the
+occurrence set.
 The same `Icalendar.expand` engine is used for the 9P views and
 `REPORT`, so the tile and the clients cannot disagree.
 

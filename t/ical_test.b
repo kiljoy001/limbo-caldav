@@ -519,6 +519,8 @@ init(nil: ref Draw->Context, nil: list of string)
 			t.asserteq(int inst[0].start, 1793424600, "fall 0");
 			t.asserteq(int inst[1].start, 1793511000, "fall fold0");
 			t.asserteq(int inst[2].start, 1793601000, "fall next");
+			for(k := 0; k < len inst; k++)
+				t.asserteq(int (inst[k].end-inst[k].start), 3600, "fall end keeps the start's fold");
 		}
 	}
 	gap := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
@@ -649,6 +651,152 @@ init(nil: ref Draw->Context, nil: list of string)
 			t.asserteq(int inst[1].start, 1767830400, "multi allday start 1");
 			t.asserteq(int inst[1].end, 1768089600, "multi allday end 1");
 		}
+	}
+
+	# BYHOUR expands within each day; BYSETPOS is applied to the
+	# instances of the period, after the time expansion.
+	bh := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bh\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;BYHOUR=9,17;COUNT=4\r\nSUMMARY:Hours\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bh);
+	t.assert(err == nil, "parse byhour: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand byhour: "+err);
+		t.asserteq(len inst, 4, "byhour count");
+		if(len inst == 4){
+			t.asserteq(int inst[0].start, 1767258000, "byhour 09 day1");
+			t.asserteq(int inst[1].start, 1767286800, "byhour 17 day1");
+			t.asserteq(int inst[2].start, 1767344400, "byhour 09 day2");
+			t.asserteq(int inst[3].start, 1767373200, "byhour 17 day2");
+		}
+	}
+
+	bm := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bm\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;BYMINUTE=0,30;COUNT=3\r\nSUMMARY:Minutes\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bm);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand byminute: "+err);
+		t.asserteq(len inst, 3, "byminute count");
+		if(len inst == 3){
+			t.asserteq(int inst[0].start, 1767258000, "byminute 09:00");
+			t.asserteq(int inst[1].start, 1767259800, "byminute 09:30");
+			t.asserteq(int inst[2].start, 1767344400, "byminute next day");
+		}
+	}
+
+	bs := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bs\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;BYSECOND=0,30;COUNT=2\r\nSUMMARY:Seconds\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bs);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand bysecond: "+err);
+		t.asserteq(len inst, 2, "bysecond count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1767258000, "bysecond 00");
+			t.asserteq(int inst[1].start, 1767258030, "bysecond 30");
+		}
+	}
+
+	# BYSETPOS after BYHOUR: one instance per day.
+	bsp := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bsp\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;BYHOUR=9,17;BYSETPOS=1;COUNT=2\r\nSUMMARY:First\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bsp);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand setpos hours: "+err);
+		t.asserteq(len inst, 2, "setpos hours count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1767258000, "setpos hours day1");
+			t.asserteq(int inst[1].start, 1767344400, "setpos hours day2");
+		}
+	}
+
+	# BYSETPOS with BYMONTH: last weekday of January and March only.
+	bm2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bm2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYMONTH=1,3;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=2\r\n"+
+		"SUMMARY:Last selected\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bm2);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand setpos month: "+err);
+		t.asserteq(len inst, 2, "setpos month count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1769763600, "setpos Jan");
+			t.asserteq(int inst[1].start, 1774947600, "setpos Mar");
+		}
+	}
+
+	# BYSETPOS is applied before the DTSTART filter.
+	bef := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:bef\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260106T090000Z\r\nDTEND:20260106T100000Z\r\n"+
+		"RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1;COUNT=2\r\n"+
+		"SUMMARY:After start\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte bef);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand setpos before start: "+err);
+		t.asserteq(len inst, 2, "setpos before start count");
+		if(len inst == 2){
+			t.asserteq(int inst[0].start, 1770022800, "setpos Feb");
+			t.asserteq(int inst[1].start, 1772442000, "setpos Mar");
+		}
+	}
+
+	# A RECURRENCE-ID override carries DTEND, LOCATION and STATUS too.
+	ov2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:ov2\r\nDTSTAMP:20260101T000000Z\r\nUID:ov2\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Base\r\nEND:VEVENT\r\n"+
+		"BEGIN:VEVENT\r\nUID:ov2\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID:20260102T090000Z\r\n"+
+		"DTSTART:20260102T140000Z\r\nDTEND:20260102T153000Z\r\n"+
+		"SUMMARY:Moved\r\nLOCATION:Room 2\r\nSTATUS:CONFIRMED\r\n"+
+		"END:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte ov2);
+	t.assert(err == nil, "parse override fields: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err == nil, "expand override fields: "+err);
+		t.asserteq(len inst, 3, "override fields count");
+		if(len inst == 3){
+			t.asserteq(int inst[1].start, 1767362400, "override start field");
+			t.asserteq(int inst[1].end, 1767367800, "override end field");
+			t.assertseq(inst[1].summary, "Moved", "override summary field");
+			t.assertseq(inst[1].location, "Room 2", "override location field");
+			t.assertseq(inst[1].status, "CONFIRMED", "override status field");
+		}
+	}
+
+	# RANGE=THISANDFUTURE is a named unsupported error, not a silent
+	# single override.
+	rg := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:rg\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Base\r\nEND:VEVENT\r\n"+
+		"BEGIN:VEVENT\r\nUID:rg\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"RECURRENCE-ID;RANGE=THISANDFUTURE:20260102T090000Z\r\n"+
+		"DTSTART:20260102T140000Z\r\nDTEND:20260102T150000Z\r\n"+
+		"SUMMARY:Range\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte rg);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
+		t.assert(err != nil && strstr(err, "THISANDFUTURE") >= 0, "RANGE=THISANDFUTURE refused");
 	}
 
 	finish(t);
