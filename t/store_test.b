@@ -251,22 +251,17 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(ra != rb, "concurrent seqs differ");
 	t.asserteq(int caldev->head(st), 7, "concurrent head");
 
-	# Path escapes and malformed names are refused at every entry point.
+	# UIDs may hold path and UTF-8 bytes because object names are
+	# percent-encoded; empty, control and overlong UIDs are refused.
 	bad: array of string;
 	bad = addstr(bad, "");
-	bad = addstr(bad, ".");
-	bad = addstr(bad, "..");
-	bad = addstr(bad, ".hidden");
-	bad = addstr(bad, "a/b");
 	bad = addstr(bad, "a\nb");
 	longname := "";
 	for(q := 0; q < 300; q++)
 		longname += "a";
 	bad = addstr(bad, longname);
-	escape := "/tmp/caldev-escape-" + epoch();
-	bad = addstr(bad, "../../../../tmp/caldev-escape-" + epoch());
 	for(bi := 0; bi < len bad; bi++){
-		(e, err) = caldev->write(st, "cal", bad[bi], ics(bad[bi]));
+		(e, err) = caldev->write(st, "cal", bad[bi], ics("x"));
 		t.assert(e == nil && err != nil, "bad uid refused: "+bad[bi]);
 		(e, err) = caldev->lookup(st, "cal", bad[bi]);
 		t.assert(e == nil && err != nil, "bad uid lookup refused");
@@ -274,12 +269,43 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(data == nil && err != nil, "bad uid read refused");
 		(seq, err) = caldev->remove(st, "cal", bad[bi]);
 		t.assert(seq == big 0 && err != nil, "bad uid remove refused");
-		(m, err) = caldev->meta(st, bad[bi]);
+	}
+
+	# Collection names keep the stricter rule.
+	badcoll: array of string;
+	badcoll = addstr(badcoll, "");
+	badcoll = addstr(badcoll, ".");
+	badcoll = addstr(badcoll, "..");
+	badcoll = addstr(badcoll, ".hidden");
+	badcoll = addstr(badcoll, "a/b");
+	badcoll = addstr(badcoll, "a\nb");
+	badcoll = addstr(badcoll, longname);
+	for(ci := 0; ci < len badcoll; ci++){
+		(m, err) = caldev->meta(st, badcoll[ci]);
 		t.assert(m == nil && err != nil, "bad collection meta refused");
-		err = caldev->setmeta(st, bad[bi], ref Meta("x", nil, nil, nil, nil, nil));
+		err = caldev->setmeta(st, badcoll[ci], ref Meta("x", nil, nil, nil, nil, nil));
 		t.assert(err != nil, "bad collection setmeta refused");
 	}
-	# a valid filename with an escaping UID in the body is refused
+
+	# A UID that looks like a path escape is encoded, not refused.
+	escape := "/tmp/caldev-escape-" + epoch();
+	odd: array of string;
+	odd = addstr(odd, ".");
+	odd = addstr(odd, "..");
+	odd = addstr(odd, ".hidden");
+	odd = addstr(odd, "a/b");
+	odd = addstr(odd, "../../../../tmp/caldev-escape-" + epoch());
+	for(oi := 0; oi < len odd; oi++){
+		(e, err) = caldev->write(st, "cal", odd[oi], ics(odd[oi]));
+		t.assert(e != nil && err == nil, "odd uid accepted: "+odd[oi]);
+		(le, lerr) := caldev->lookup(st, "cal", odd[oi]);
+		t.assert(le != nil && lerr == nil, "odd uid lookup");
+		(data, err) = caldev->read(st, "cal", odd[oi]);
+		t.assert(data != nil && err == nil, "odd uid read");
+		(seq, err) = caldev->remove(st, "cal", odd[oi]);
+		t.assert(seq != big 0 && err == nil, "odd uid remove");
+	}
+	# A body UID that does not match the filename is still refused.
 	(e, err) = caldev->write(st, "cal", "good", ics("../escape"));
 	t.assert(e == nil && err != nil, "bad body uid refused");
 	(ok, d) := sys->stat(escape);

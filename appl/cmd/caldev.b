@@ -163,7 +163,7 @@ dirnames(path: string): array of string
 
 lockpath(coll, uid: string): string
 {
-	return store.root + "/locks/" + coll + "/" + uid;
+	return store.root + "/locks/" + coll + "/" + caldev->encuid(uid);
 }
 
 appendlock(coll, uid: string): int
@@ -559,13 +559,14 @@ walk(parent: big, name: string): (ref Sys->Dir, string)
 			return dirgen(qpath(Qmeta, ci, 0));
 		for(i = 0; i < len locks; i++)
 			if(locks[i] != nil && locks[i].coll == colls[ci] &&
-			   name == locks[i].uid + ".lock")
+			   name == caldev->encuid(locks[i].uid) + ".lock")
 				return dirgen(qpath(Qlock, i, ci));
 		for(i = 0; i < len objs; i++)
 			if(objs[i] != nil && objs[i].collection == colls[ci]){
-				if(name == objs[i].uid + ".ics")
+				en := caldev->encuid(objs[i].uid);
+				if(name == en + ".ics")
 					return dirgen(qpath(Qobj, i, 0));
-				if(name == objs[i].uid + ".etag")
+				if(name == en + ".etag")
 					return dirgen(qpath(Qetag, i, 0));
 			}
 	Qtasksdir =>
@@ -623,7 +624,7 @@ dirgen(path: big): (ref Sys->Dir, string)
 		i := qa(path);
 		if(i >= len locks || locks[i] == nil)
 			return (nil, Enotfound);
-		name = locks[i].uid + ".lock"; mode = 8r666;
+		name = caldev->encuid(locks[i].uid) + ".lock"; mode = 8r666;
 	Qcalendar => name = "calendar"; isdir = 1; mode = 8r555;
 	Qindex => name = "index";
 	Qcalstatus => name = "calendar.status";
@@ -638,12 +639,12 @@ dirgen(path: big): (ref Sys->Dir, string)
 		i := qa(path);
 		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
-		name = objs[i].uid + ".ics"; mode = 8r666;
+		name = caldev->encuid(objs[i].uid) + ".ics"; mode = 8r666;
 	Qetag =>
 		i := qa(path);
 		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
-		name = objs[i].uid + ".etag";
+		name = caldev->encuid(objs[i].uid) + ".etag";
 	Qtasksdir => name = "tasks"; isdir = 1; mode = 8r555;
 	Qtaskindex => name = "index";
 	Qtaskdate => name = datestr(qa(path));
@@ -652,12 +653,12 @@ dirgen(path: big): (ref Sys->Dir, string)
 		i := qa(path);
 		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
-		name = todos[i].uid + ".ics";
+		name = caldev->encuid(todos[i].uid) + ".ics";
 	Qtasketag =>
 		i := qa(path);
 		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
-		name = todos[i].uid + ".etag";
+		name = caldev->encuid(todos[i].uid) + ".etag";
 	Qdaydir => name = "day"; isdir = 1; mode = 8r555;
 	Qdayfile or Qdayjson => name = datestr(qa(path));
 	Qrangedir => name = "range"; isdir = 1; mode = 8r555;
@@ -1081,8 +1082,8 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 			}
 			# <uid>.lock is the OEXCL conditional-write lock.
 			if(issuffix(gm.name, ".lock")){
-				uid := gm.name[0:len gm.name-5];
-				if(!validname(uid)){
+				uid := caldev->decuid(gm.name[0:len gm.name-5]);
+				if(!caldev->validuid(uid)){
 					srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
 					continue;
 				}
@@ -1114,8 +1115,8 @@ serveloop(tchan: chan of ref Tmsg, srv: ref Styxserver, pidc: chan of int)
 				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
 				continue;
 			}
-			uid := gm.name[0:len gm.name-4];
-			if(!validname(uid)){
+			uid := caldev->decuid(gm.name[0:len gm.name-4]);
+			if(!caldev->validuid(uid)){
 				srv.reply(ref Rmsg.Error(gm.tag, Ebadarg));
 				continue;
 			}

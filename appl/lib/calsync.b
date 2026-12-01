@@ -204,7 +204,7 @@ saveloser(s: ref Sync, uid: string, data: array of byte, tag: big): string
 	ensuredir(s.store.st.root + "/federation");
 	ensuredir(s.store.st.root + "/federation/conflict");
 	ensuredir(dir);
-	name := dir + "/" + uid + "." + string tag + ".ics";
+	name := dir + "/" + caldev->encuid(uid) + "." + string tag + ".ics";
 	return writewhole(name, data);
 }
 
@@ -224,7 +224,7 @@ loadstate(s: ref Sync)
 		"cursor" => s.cursor = big f[1];
 		"base" =>
 			if(len f >= 3)
-				setbase(s, f[1], f[2]);
+				setbase(s, caldev->decuid(f[1]), f[2]);
 		}
 	}
 }
@@ -233,7 +233,7 @@ savestate(s: ref Sync): string
 {
 	buf := "token " + s.token + "\n" + "cursor " + string s.cursor + "\n";
 	for(l := s.base; l != nil; l = tl l)
-		buf += "base " + (hd l).t0 + " " + (hd l).t1 + "\n";
+		buf += "base " + caldev->encuid((hd l).t0) + " " + (hd l).t1 + "\n";
 	return writewhole(statepath(s), array of byte buf);
 }
 

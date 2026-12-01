@@ -221,7 +221,7 @@ for an external `calsync`.
 store/
 	index.log               append-only: put/del records, global seq
 	index.snapshot          compacted base: base seq + live entries
-	objects/<collection>/<uid>/<seq>.ics
+	objects/<collection>/<encoded-uid>/<seq>.ics
 	collections/<name>/meta libtab: displayname, components, color, order,
 	                        timezone, owner
 	keys/caldev             server key for authenticated 9P (or -k path)
@@ -380,7 +380,13 @@ reload.
 ```
 
 `calendars/` is the raw store, one file per object, named by the
-percent-encoded UID.  Each collection also has `.meta`: the
+percent-encoded UID.  The encoding keeps `A-Z a-z 0-9 _ -` literal and
+writes every other byte as `%XX`, so a UID may contain `/`, spaces,
+`%` and UTF-8; `.` is encoded because it is a path special.  The same
+encoding is used for the object directory and for the UID field of the
+log records, so a UID survives write, replay, compaction and GC.  The
+tree encodes the name (`a%2Fb%20c%25%C3%A9.ics`) and decodes it on
+walk and create; collection names keep the stricter rule (no `/`).  Each collection also has `.meta`: the
 `displayname` (the collection name by default), `components`
 (`VEVENT,VTODO` by default), and `description`, `color`, `order` and
 `timezone` when set.  `collections/<collection>` is the same text, one
@@ -1030,6 +1036,9 @@ Caldev: module
 
 	initstore:	fn(root: string): (ref Store, string);
 	setday:	fn(s: ref Store, day: string): string;
+	encuid:		fn(uid: string): string;
+	decuid:		fn(name: string): string;
+	validuid:	fn(uid: string): int;
 	setdisplay:	fn(s: ref Store, names: array of string): string;
 	display:	fn(s: ref Store): array of string;
 	collections:	fn(s: ref Store): array of string;

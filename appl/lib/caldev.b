@@ -121,11 +121,86 @@ validname(s: string): int
 	return 1;
 }
 
+Hex: con "0123456789ABCDEF";
+
+hexval(c: int): int
+{
+	if(c >= '0' && c <= '9')
+		return c - '0';
+	if(c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if(c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+unreserved(c: int): int
+{
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' ||
+		c >= '0' && c <= '9' || c == '_' || c == '-';
+}
+
+# Object directory and tree names carry UIDs percent-encoded, so a UID
+# may hold '/', spaces, '%' and non-ASCII.  Only unreserved bytes stay
+# literal; '.' is encoded because it is a path special.
+encuid(uid: string): string
+{
+	b := array of byte uid;
+	out := "";
+	for(i := 0; i < len b; i++){
+		c := int b[i];
+		if(unreserved(c))
+			out += string b[i:i+1];
+		else
+			out += "%" + Hex[(c >> 4) & 15:][0:1] + Hex[c & 15:][0:1];
+	}
+	return out;
+}
+
+decuid(name: string): string
+{
+	b := array of byte name;
+	out := array[len b + 1] of byte;
+	n := 0;
+	i := 0;
+	while(i < len b){
+		if(b[i] == byte '%' && i+2 < len b){
+			hi := hexval(int b[i+1]);
+			lo := hexval(int b[i+2]);
+			if(hi >= 0 && lo >= 0){
+				out[n] = byte ((hi << 4) | lo);
+				n++;
+				i += 3;
+				continue;
+			}
+		}
+		out[n] = b[i];
+		n++;
+		i++;
+	}
+	return string out[0:n];
+}
+
+validuid(uid: string): int
+{
+	if(len uid == 0)
+		return 0;
+	if(len encuid(uid) > MaxName)
+		return 0;
+	b := array of byte uid;
+	for(i := 0; i < len b; i++){
+		c := int b[i];
+		if(c == 0 || c < 32 || c == 127)
+			return 0;
+	}
+	return 1;
+}
+
 validpair(coll, uid: string): string
 {
 	if(!validname(coll))
 		return "caldev: bad collection name";
-	if(!validname(uid))
+	if(!validuid(uid))
 		return "caldev: bad uid";
 	return nil;
 }
@@ -406,7 +481,7 @@ reload(s: ref Store): string
 	for(i := 0; i < len slines; i++){
 		f := split(slines[i], " ");
 		if(len f == 7)
-			applyput(st, f[1], f[2], big f[3], big f[4], f[5], int f[6]);
+			applyput(st, f[1], decuid(f[2]), big f[3], big f[4], f[5], int f[6]);
 	}
 	st.base = base;
 	st.lastseq = base;
@@ -419,11 +494,11 @@ reload(s: ref Store): string
 		"put" =>
 			if(len g != 7 || big g[3] <= st.base)
 				continue;
-			applyput(st, g[1], g[2], big g[3], big g[4], g[5], int g[6]);
+			applyput(st, g[1], decuid(g[2]), big g[3], big g[4], g[5], int g[6]);
 		"del" =>
 			if(len g != 5 || big g[3] <= st.base)
 				continue;
-			applydel(st, g[1], g[2], big g[3]);
+			applydel(st, g[1], decuid(g[2]), big g[3]);
 		"meta" =>
 			if(len g != 4 || big g[2] <= st.base)
 				continue;
@@ -489,12 +564,12 @@ changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 		"put" =>
 			if(len f != 7 || f[1] != coll || big f[3] <= seq)
 				continue;
-			a = addchange(a, ref Change(f[1], f[2], "\"" + f[5] + "\"",
+			a = addchange(a, ref Change(f[1], decuid(f[2]), "\"" + f[5] + "\"",
 						    big f[3], big f[4], 0));
 		"del" =>
 			if(len f != 5 || f[1] != coll || big f[3] <= seq)
 				continue;
-			a = addchange(a, ref Change(f[1], f[2], "", big f[3],
+			a = addchange(a, ref Change(f[1], decuid(f[2]), "", big f[3],
 						    big f[4], 1));
 		}
 	}
@@ -503,7 +578,7 @@ changes(s: ref Store, coll: string, seq: big): (array of ref Change, string)
 
 objectpath(st: ref State, coll, uid: string, seq: big): string
 {
-	return st.root + "/objects/" + coll + "/" + uid + "/" + string seq + ".ics";
+	return st.root + "/objects/" + coll + "/" + encuid(uid) + "/" + string seq + ".ics";
 }
 
 read(s: ref Store, coll, uid: string): (array of byte, string)
@@ -617,7 +692,7 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 	u := uidof(data);
 	if(u == nil)
 		return (nil, "caldev: no UID");
-	if(!validname(u))
+	if(!validuid(u))
 		return (nil, "caldev: bad uid in object");
 	if(u != uid)
 		return (nil, "caldev: UID does not match filename");
@@ -632,7 +707,7 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 	}
 	seq := st.lastseq + big 1;
 	ensuredir(st.root + "/objects/" + coll);
-	ensuredir(st.root + "/objects/" + coll + "/" + uid);
+	ensuredir(st.root + "/objects/" + coll + "/" + encuid(uid));
 	path := objectpath(st, coll, uid, seq);
 	fd := sys->create(path, Sys->OWRITE|Sys->OEXCL, 8r666);
 	if(fd == nil){
@@ -653,7 +728,7 @@ write(s: ref Store, coll, uid: string, data: array of byte): (ref Entry, string)
 	fd = nil;
 	mtime := now();
 	hash := sha(data);
-	rec := "put " + coll + " " + uid + " " + string seq + " " +
+	rec := "put " + coll + " " + encuid(uid) + " " + string seq + " " +
 		string mtime + " " + hash + " " + string len data + "\n";
 	err = appendrecord(st, rec);
 	if(err != nil){
@@ -822,7 +897,7 @@ compact(s: ref Store): string
 		et := e.etag;
 		if(len et >= 2 && et[0] == '"' && et[len et-1] == '"')
 			et = et[1:len et-1];
-		text += "put " + e.collection + " " + e.uid + " " + string e.seq +
+		text += "put " + e.collection + " " + encuid(e.uid) + " " + string e.seq +
 			" " + string e.mtime + " " + et + " " + string e.size + "\n";
 	}
 	tmp := snapshotpath(st) + ".tmp";
@@ -881,10 +956,11 @@ gc(s: ref Store, grace: big): string
 			continue;
 		uids := readdirnames(objroot + "/" + coll);
 		for(ui := 0; ui < len uids; ui++){
-			uid := uids[ui];
-			if(!validname(uid))
+			en := uids[ui];
+			uid := decuid(en);
+			if(!validuid(uid))
 				continue;
-			files := readdirnames(objroot + "/" + coll + "/" + uid);
+			files := readdirnames(objroot + "/" + coll + "/" + en);
 			le: ref Entry;
 			lerr: string;
 			(le, lerr) = lookup(s, coll, uid);
@@ -903,7 +979,7 @@ gc(s: ref Store, grace: big): string
 				seq = big seqs;
 				if(le != nil && le.seq == seq)
 					continue;
-				full := objroot + "/" + coll + "/" + uid + "/" + fname;
+				full := objroot + "/" + coll + "/" + en + "/" + fname;
 				(ok, d) := sys->stat(full);
 				if(ok < 0 || now() - big d.mtime <= grace)
 					continue;

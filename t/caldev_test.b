@@ -178,6 +178,40 @@ init(nil: ref Draw->Context, nil: list of string)
 		if(data != nil)
 			t.assertseq(string data, etag(u1) + "\n", "etag file");
 	}
+	# UIDs with '/', space, '%' and non-ASCII are percent-encoded in
+	# object names and decode back to the same UID.
+	eb := array[2] of byte;
+	eb[0] = byte 16rC3;
+	eb[1] = byte 16rA9;
+	puid := "a/b c%" + string eb;
+	pdata := ics(puid, "20260122T090000Z", "20260122T100000Z", "Percent", "");
+	(e, err) = caldev->write(st, "cal", puid, pdata);
+	t.assert(err == nil, "complex uid write: " + err);
+	t.assert(ctl("reload") == 1, "reload after complex uid");
+	penc := "a%2Fb%20c%25%C3%A9";
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/" + penc + ".ics");
+	t.assert(err == nil && data != nil, "encoded object read: " + err);
+	if(data != nil)
+		t.assertseq(string data, string pdata, "encoded object bytes");
+	(data, err) = readpath("/mnt/cal/calendars/local/cal/" + penc + ".etag");
+	t.assert(err == nil && data != nil && len data > 2, "encoded etag");
+
+	wuid := "q/x y%z";
+	wdata := ics(wuid, "20260122T110000Z", "20260122T120000Z", "Written", "");
+	pfd := sys->create("/mnt/cal/calendars/local/cal/q%2Fx%20y%25z.ics", Sys->OWRITE, 8r666);
+	t.assert(pfd != nil, "encoded create: " + sys->sprint("%r"));
+	if(pfd != nil){
+		sys->write(pfd, wdata, len wdata);
+		pfd = nil;
+	}
+	caldev->reload(st);
+	(ple, plerr) := caldev->lookup(st, "cal", wuid);
+	t.assert(ple != nil && plerr == nil, "created uid round-trips");
+	if(ple != nil){
+		(data, err) = caldev->read(st, "cal", wuid);
+		t.assert(err == nil && string data == string wdata, "created bytes round-trip");
+	}
+
 	(data, err) = readpath("/mnt/cal/day/2026-01-15");
 	if(data != nil){
 		t.assert(strstr(string data, "\"uid\":\"u1\"") >= 0, "day json");

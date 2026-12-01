@@ -30,6 +30,9 @@ Caldev: module
 
 	initstore:	fn(root: string): (ref Store, string);
 	setday:	fn(s: ref Store, day: string): string;
+	encuid:		fn(uid: string): string;
+	decuid:		fn(name: string): string;
+	validuid:	fn(uid: string): int;
 	setdisplay:	fn(s: ref Store, names: array of string): string;
 	display:	fn(s: ref Store): array of string;
 	collections:	fn(s: ref Store): array of string;
