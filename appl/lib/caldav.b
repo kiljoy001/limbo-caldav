@@ -458,6 +458,53 @@ pf(c: ref Client, url: string, depth: int, body: string): (ref XNode, string)
 	return (tree, nil);
 }
 
+xesc(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		case s[i] {
+		'&' => out += "&amp;";
+		'<' => out += "&lt;";
+		'>' => out += "&gt;";
+		'"' => out += "&quot;";
+		'\'' => out += "&apos;";
+		* => out += s[i:i+1];
+		}
+	}
+	return out;
+}
+
+pathof(href: string): string
+{
+	if(strstr(href, "://") < 0)
+		return href;
+	i := strstr(href, "://");
+	j := i+3;
+	while(j < len href && href[j] != '/')
+		j++;
+	if(j >= len href)
+		return "/";
+	return href[j:];
+}
+
+report(c: ref Client, url, body: string): (ref XNode, string)
+{
+	(resp, err) := call(c, "REPORT", url,
+		Header("Depth", "1") ::
+		Header("Content-Type", "application/xml; charset=utf-8") :: nil,
+		array of byte body);
+	if(resp == nil)
+		return (nil, err);
+	if(resp.statuscode == 401)
+		return (nil, autherr(resp));
+	if(resp.statuscode != 207)
+		return (nil, "proto: REPORT " + string resp.statuscode + " " + resp.status);
+	(tree, perr) := parsebody(resp, "REPORT");
+	if(tree == nil)
+		return (nil, perr);
+	return (tree, nil);
+}
+
 open(col: ref Collection, cred: ref Cred, ms: int): (ref Client, string)
 {
 	sys = load Sys Sys->PATH;
@@ -559,6 +606,22 @@ pathname(u: string): string
 	return s[i:];
 }
 
+addchange(a: array of ref Change, c: ref Change): array of ref Change
+{
+	n := array[len a + 1] of ref Change;
+	n[0:] = a;
+	n[len a] = c;
+	return n;
+}
+
+additem(a: array of ref Item, i: ref Item): array of ref Item
+{
+	n := array[len a + 1] of ref Item;
+	n[0:] = a;
+	n[len a] = i;
+	return n;
+}
+
 addinfo(a: array of ref Info, i: ref Info): array of ref Info
 {
 	n := array[len a + 1] of ref Info;
@@ -569,12 +632,55 @@ addinfo(a: array of ref Info, i: ref Info): array of ref Info
 
 Client.query(c: self ref Client, comp: string): (array of ref Change, string)
 {
-	return (nil, "proto: not implemented");
+	filter := "<C:comp-filter name=\"VCALENDAR\"/>" ;
+	if(comp != "")
+		filter = "<C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"" +
+			xesc(comp) + "\"/></C:comp-filter>";
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<D:prop><D:getetag/></D:prop><C:filter>" + filter + "</C:filter>" +
+		"</C:calendar-query>";
+	(tree, err) := report(c, c.col.url, body);
+	if(tree == nil)
+		return (nil, err);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, merr);
+	changes: array of ref Change;
+	for(l := msgs; l != nil; l = tl l){
+		m := hd l;
+		if(m.href == "" || m.etag == "")
+			continue;
+		if(m.status != "" && strstr(m.status, "200") < 0)
+			continue;
+		changes = addchange(changes, ref Change(resolve(c.col.url, m.href), m.etag, 0));
+	}
+	return (changes, nil);
 }
 
 Client.multiget(c: self ref Client, hrefs: array of string): (array of ref Item, string)
 {
-	return (nil, "proto: not implemented");
+	body := "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+		"<C:calendar-multiget xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">" +
+		"<D:prop><D:getetag/><C:calendar-data/></D:prop>";
+	for(i := 0; i < len hrefs; i++)
+		body += "<D:href>" + xesc(pathof(hrefs[i])) + "</D:href>";
+	body += "</C:calendar-multiget>";
+	(tree, err) := report(c, c.col.url, body);
+	if(tree == nil)
+		return (nil, err);
+	(msgs, merr) := xmsgs(tree);
+	if(merr != nil)
+		return (nil, merr);
+	items: array of ref Item;
+	for(l := msgs; l != nil; l = tl l){
+		m := hd l;
+		if(m.href == "" || m.data == "")
+			continue;
+		items = additem(items, ref Item(resolve(c.col.url, m.href), m.etag,
+			array of byte m.data));
+	}
+	return (items, nil);
 }
 
 Client.sync(c: self ref Client, token: string): (array of ref Change, string, string)
@@ -584,7 +690,19 @@ Client.sync(c: self ref Client, token: string): (array of ref Change, string, st
 
 Client.get(c: self ref Client, href: string): (ref Item, string)
 {
-	return (nil, "proto: not implemented");
+	(resp, err) := call(c, "GET", resolve(c.col.url, href), nil, nil);
+	if(resp == nil)
+		return (nil, err);
+	if(resp.statuscode == 404)
+		return (nil, "storage: not found");
+	if(resp.statuscode == 401 || resp.statuscode == 403)
+		return (nil, autherr(resp));
+	if(resp.statuscode != 200)
+		return (nil, "proto: GET " + string resp.statuscode + " " + resp.status);
+	etag := resp.hdrval("ETag");
+	if(etag == nil)
+		etag = "";
+	return (ref Item(href, etag, resp.body), nil);
 }
 
 Client.put(c: self ref Client, href: string, data: array of byte,

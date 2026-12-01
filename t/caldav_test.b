@@ -126,7 +126,60 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(cal.token != nil && cal.token != "", "calendar sync token");
 	}
 
+	# REPORT calendar-query and calendar-multiget, and GET's ETag.
+	changes: array of ref Change;
+	(changes, cerr) = c.query("VEVENT");
+	t.assert(cerr == nil, "query: " + cerr);
+	ch := findchange(changes, "/seed1.ics");
+	t.assert(ch != nil, "query finds the seeded event");
+	etag := "";
+	if(ch != nil)
+		etag = ch.etag;
+	t.assert(etag != nil && etag != "" && etag[0] == '"', "query etag");
+	tch: array of ref Change;
+	(tch, cerr) = c.query("VTODO");
+	t.assert(cerr == nil, "todo query: " + cerr);
+	t.assert(len tch == 0, "no VTODO yet");
+
+	it: ref Item;
+	(it, cerr) = c.get(seeded(ch));
+	t.assert(cerr == nil, "get: " + cerr);
+	if(it != nil){
+		t.assert(strstr(string it.data, "UID:seed1") >= 0, "get body uid");
+		t.assert(strstr(string it.data, "Seeded event") >= 0, "get body summary");
+		t.assertseq(it.etag, etag, "get etag matches query");
+	}
+
+	hrefs := array[1] of string;
+	hrefs[0] = seeded(ch);
+	items: array of ref Item;
+	(items, cerr) = c.multiget(hrefs);
+	t.assert(cerr == nil, "multiget: " + cerr);
+	t.assert(len items == 1, "multiget returns one item");
+	if(len items == 1){
+		t.assert(strstr(string items[0].data, "UID:seed1") >= 0, "multiget body");
+		t.assertseq(items[0].etag, etag, "multiget etag");
+	}
+	mi: ref Item;
+	(mi, cerr) = c.get(c.col.url + "missing.ics");
+	t.assert(mi == nil && caldav->errclass(cerr) == caldav->Estorage, "missing object");
+
 	finish(t);
+}
+
+seeded(ch: ref Change): string
+{
+	if(ch == nil)
+		return "";
+	return ch.href;
+}
+
+findchange(a: array of ref Change, suffix: string): ref Change
+{
+	for(i := 0; i < len a; i++)
+		if(a[i] != nil && hassuffix(a[i].href, suffix))
+			return a[i];
+	return nil;
 }
 
 finish(t: ref Testing->T)
