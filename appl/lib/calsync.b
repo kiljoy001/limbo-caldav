@@ -147,10 +147,230 @@ uidof(href: string): string
 
 hrefof(s: ref Sync, uid: string): string
 {
-	base := s.client.col.url;
+	base := s.remote.hrefbase;
 	if(!hassuffix(base, "/"))
 		base += "/";
 	return base + caldev->encuid(uid) + ".ics";
+}
+
+# ---- Remote: HTTP/CalDAV or a mounted caldev tree ----
+
+Remote.sync(r: self ref Remote, token: string):
+	(array of ref Caldav->Change, string, string)
+{
+	if(r.kind == 0)
+		return r.client.sync(token);
+	(ents, err) := nineplist(r.mnt);
+	if(err != nil)
+		return (nil, "", "offline: " + err);
+	tok := "";
+	for(i := 0; i < len ents; i++)
+		tok += caldev->encuid(ents[i].uid) + ":" + ents[i].etag + ";";
+	out: array of ref Caldav->Change;
+	if(token == tok)
+		return (nil, tok, nil);
+	old := tokenuids(token);
+	for(i = 0; i < len old; i++){
+		found := 0;
+		for(j := 0; j < len ents; j++)
+			if(ents[j].uid == old[i])
+				found = 1;
+		if(!found)
+			out = addchange(out, ref Caldav->Change(r.hrefbase +
+				caldev->encuid(old[i]) + ".ics", "", 1));
+	}
+	for(i = 0; i < len ents; i++)
+		out = addchange(out, ref Caldav->Change(r.hrefbase +
+			caldev->encuid(ents[i].uid) + ".ics", ents[i].etag, 0));
+	return (out, tok, nil);
+}
+
+Remote.multiget(r: self ref Remote, hrefs: array of string):
+	(array of ref Caldav->Item, string)
+{
+	if(r.kind == 0)
+		return r.client.multiget(hrefs);
+	out: array of ref Caldav->Item;
+	for(i := 0; i < len hrefs; i++){
+		(it, e) := r.get(hrefs[i]);
+		if(e == nil)
+			out = additem(out, it);
+	}
+	return (out, nil);
+}
+
+Remote.get(r: self ref Remote, href: string): (ref Caldav->Item, string)
+{
+	if(r.kind == 0)
+		return r.client.get(href);
+	uid := uidof(href);
+	base := r.mnt;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	(d, e) := readwhole(base + caldev->encuid(uid) + ".ics");
+	if(e != nil)
+		return (nil, "storage: 404");
+	(ed, ee) := readwhole(base + caldev->encuid(uid) + ".etag");
+	if(ee != nil)
+		return (nil, "storage: 404");
+	return (ref Caldav->Item(href, trim(string ed), d), nil);
+}
+
+Remote.put(r: self ref Remote, href: string, data: array of byte,
+	   ifmatch: string): (string, string)
+{
+	if(r.kind == 0)
+		return r.client.put(href, data, ifmatch);
+	uid := uidof(href);
+	base := r.mnt;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	enc := caldev->encuid(uid);
+	lock := base + enc + ".lock";
+	fd := sys->create(lock, Sys->OWRITE|Sys->OEXCL, 8r666);
+	if(fd == nil)
+		return ("", "conflict: lock held");
+	fd = nil;
+	cur := "";
+	(cd, ce) := readwhole(base + enc + ".etag");
+	if(ce == nil)
+		cur = trim(string cd);
+	if(ifmatch == "*" && cur != ""){
+		sys->remove(lock);
+		return ("", "conflict: exists");
+	}
+	if(ifmatch != "" && ifmatch != "*" && ifmatch != cur){
+		sys->remove(lock);
+		return ("", "conflict: etag");
+	}
+	wfd := sys->create(base + enc + ".ics", Sys->OWRITE, 8r666);
+	if(wfd == nil){
+		sys->remove(lock);
+		return ("", "offline: " + sys->sprint("%r"));
+	}
+	n := sys->write(wfd, data, len data);
+	wfd = nil;
+	sys->remove(lock);
+	if(n != len data)
+		return ("", "offline: short write");
+	(ed, _) := readwhole(base + enc + ".etag");
+	return (trim(string ed), nil);
+}
+
+Remote.delete(r: self ref Remote, href, ifmatch: string): string
+{
+	if(r.kind == 0)
+		return r.client.delete(href, ifmatch);
+	uid := uidof(href);
+	base := r.mnt;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	enc := caldev->encuid(uid);
+	lock := base + enc + ".lock";
+	fd := sys->create(lock, Sys->OWRITE|Sys->OEXCL, 8r666);
+	if(fd == nil)
+		return "conflict: lock held";
+	fd = nil;
+	cur := "";
+	(cd, ce) := readwhole(base + enc + ".etag");
+	if(ce == nil)
+		cur = trim(string cd);
+	if(ifmatch != "" && ifmatch != "*" && ifmatch != cur){
+		sys->remove(lock);
+		return "conflict: etag";
+	}
+	if(sys->remove(base + enc + ".ics") < 0){
+		sys->remove(lock);
+		return "storage: 404";
+	}
+	sys->remove(lock);
+	return nil;
+}
+
+Ent9: adt { uid, etag: string; };
+
+nineplist(mnt: string): (array of Ent9, string)
+{
+	base := mnt;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	fd := sys->open(base, Sys->OREAD);
+	if(fd == nil)
+		return (nil, sys->sprint("%r"));
+	out: array of Ent9;
+	for(;;){
+		(n, dirs) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++){
+			name := dirs[i].name;
+			if(len name <= 4 || !hassuffix(name, ".ics"))
+				continue;
+			uid := caldev->decuid(name[0:len name-4]);
+			(ed, e) := readwhole(base + name[0:len name-4] + ".etag");
+			if(e != nil)
+				continue;
+			nv := array[len out + 1] of Ent9;
+			nv[0:] = out;
+			nv[len out] = Ent9(uid, trim(string ed));
+			out = nv;
+		}
+	}
+	fd = nil;
+	return (out, nil);
+}
+
+tokenuids(token: string): array of string
+{
+	out: array of string;
+	for(;;){
+		i := strstr(token, ";");
+		if(i < 0){
+			if(token != ""){
+				j := strstr(token, ":");
+				if(j >= 0)
+					out = addstr(out, caldev->decuid(token[0:j]));
+			}
+			break;
+		}
+		part := token[0:i];
+		token = token[i+1:];
+		j := strstr(part, ":");
+		if(j >= 0)
+			out = addstr(out, caldev->decuid(part[0:j]));
+	}
+	return out;
+}
+
+addchange(a: array of ref Caldav->Change, c: ref Caldav->Change):
+	array of ref Caldav->Change
+{
+	n := array[len a + 1] of ref Caldav->Change;
+	n[0:] = a;
+	n[len a] = c;
+	return n;
+}
+
+additem(a: array of ref Caldav->Item, c: ref Caldav->Item):
+	array of ref Caldav->Item
+{
+	n := array[len a + 1] of ref Caldav->Item;
+	n[0:] = a;
+	n[len a] = c;
+	return n;
+}
+
+trim(s: string): string
+{
+	i := 0;
+	while(i < len s && (s[i] == ' ' || s[i] == '\t' ||
+	      s[i] == '\r' || s[i] == '\n'))
+		i++;
+	j := len s;
+	while(j > i && (s[j-1] == ' ' || s[j-1] == '\t' ||
+	      s[j-1] == '\r' || s[j-1] == '\n'))
+		j--;
+	return s[i:j];
 }
 
 finditem(a: array of ref Item, href: string): ref Item
@@ -288,7 +508,37 @@ open(st: ref Store, cl: ref Client, name, coll: string): (ref Sync, string)
 	ensuredir(root);
 	ensuredir(root + "/conflict");
 	ensuredir(root + "/" + name);
-	s := ref Sync(st, cl, name, coll, "", big 0, nil);
+	s := ref Sync(st, ref Remote(0, cl, nil, cl.col.url), name, coll,
+		"", big 0, nil);
+	loadstate(s);
+	return (s, nil);
+}
+
+opennine(st: ref Store, mnt: string, name, coll: string): (ref Sync, string)
+{
+	sys = load Sys Sys->PATH;
+	caldev = load Caldev Caldev->PATH;
+	if(sys == nil || caldev == nil)
+		return (nil, "proto: missing module");
+	if(st == nil || mnt == nil || mnt == "")
+		return (nil, "proto: no store or mount");
+	if(!validname(name) || !validname(coll))
+		return (nil, "parse: bad federation or collection name");
+	if(st.st == nil || st.st.root == "")
+		return (nil, "proto: store has no root");
+	(dummy, ierr) := caldev->initstore(st.st.root);
+	dummy = dummy;
+	if(ierr != nil)
+		return (nil, ierr);
+	root := st.st.root + "/federation";
+	ensuredir(root);
+	ensuredir(root + "/conflict");
+	ensuredir(root + "/" + name);
+	base := mnt;
+	if(!hassuffix(base, "/"))
+		base += "/";
+	s := ref Sync(st, ref Remote(1, nil, base, base), name, coll,
+		"", big 0, nil);
 	loadstate(s);
 	return (s, nil);
 }
@@ -310,9 +560,9 @@ run(s: ref Sync): (ref Result, string)
 	# transport failure leaves the token where it was.
 	rc: array of ref Caldav->Change;
 	ntok, serr: string;
-	(rc, ntok, serr) = s.client.sync(s.token);
+	(rc, ntok, serr) = s.remote.sync(s.token);
 	if(serr != nil && caldav->errclass(serr) == caldav->Eparse)
-		(rc, ntok, serr) = s.client.sync("");
+		(rc, ntok, serr) = s.remote.sync("");
 	if(serr != nil)
 		return (nil, serr);
 	nf := 0;
@@ -330,7 +580,7 @@ run(s: ref Sync): (ref Result, string)
 	items: array of ref Item;
 	if(nf > 0){
 		ierr: string;
-		(items, ierr) = s.client.multiget(hrefs);
+		(items, ierr) = s.remote.multiget(hrefs);
 		if(ierr != nil)
 			return (nil, ierr);
 	}
@@ -411,14 +661,14 @@ run(s: ref Sync): (ref Result, string)
 				continue;	# a later local write or pull brought it back
 			if(be == "")
 				continue;	# never reached the server
-			derr = s.client.delete(hrefof(s, uid), be);
+			derr = s.remote.delete(hrefof(s, uid), be);
 			if(derr == nil){
 				dropbase(s, uid);
 				r.deleted++;
 				continue;
 			}
 			if(caldav->errclass(derr) == caldav->Econflict){
-				(it, gerr) = s.client.get(hrefof(s, uid));
+				(it, gerr) = s.remote.get(hrefof(s, uid));
 				if(gerr == nil && it != nil){
 					(wentry, werr) = caldev->write(st, s.coll, uid, it.data);
 					if(werr != nil)
@@ -446,7 +696,7 @@ run(s: ref Sync): (ref Result, string)
 		if(im == "")
 			im = "*";
 		etag, perr: string;
-		(etag, perr) = s.client.put(hrefof(s, uid), d, im);
+		(etag, perr) = s.remote.put(hrefof(s, uid), d, im);
 		if(perr == nil){
 			setbase(s, uid, etag);
 			r.pushed++;
@@ -454,7 +704,7 @@ run(s: ref Sync): (ref Result, string)
 		}
 		if(caldav->errclass(perr) == caldav->Econflict){
 			saveloser(s, uid, d, head0);
-			(it, gerr) = s.client.get(hrefof(s, uid));
+			(it, gerr) = s.remote.get(hrefof(s, uid));
 			if(gerr == nil && it != nil){
 				(wentry, werr) = caldev->write(st, s.coll, uid, it.data);
 				if(werr != nil)
