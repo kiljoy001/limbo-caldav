@@ -33,6 +33,10 @@ include "calsync.m";
 	calsync: Calsync;
 	Sync, Result: import calsync;
 
+include "caldev9p.m";
+	c9p: Caldev9p;
+	Mount: import c9p;
+
 include "styxauth.m";
 	styxauth: Styxauth;
 
@@ -329,7 +333,8 @@ init(nil: ref Draw->Context, args: list of string)
 			raise "fail:" + terr;
 		caldav = load Caldav Caldav->PATH;
 		calsync = load Calsync Calsync->PATH;
-		if(caldav == nil || calsync == nil)
+		c9p = load Caldev9p Caldev9p->PATH;
+		if(caldav == nil || calsync == nil || c9p == nil)
 			raise "fail:load sync";
 	}
 
@@ -1084,6 +1089,40 @@ dosync(name: string): string
 		if(name != "" && l.name != name)
 			continue;
 		found++;
+		serr: string;
+		if(len l.url > 3 && l.url[0:3] == "9p!"){
+			mnt := "/mnt/calsync-" + l.name;
+			addr := l.url[3:];
+			auth := 0;
+			keyspec := "";
+			if(keypath != ""){
+				auth = 1;
+				keyspec = "key=" + keypath;
+			}
+			me := c9p->mount(ref Mount(addr, keyspec, "none", auth), mnt);
+			if(me != nil){
+				lasterr = "sync " + l.name + ": " + me;
+				return lasterr;
+			}
+			s9: ref Sync;
+			r9: ref Result;
+			(s9, serr) = calsync->opennine(store, mnt + "/calendars/local/" +
+				l.coll, l.name, l.coll);
+			(r9, serr) = calsync->run(s9);
+			c9p->unmount(mnt);
+			if(r9 == nil){
+				lasterr = "sync " + l.name + ": " + serr;
+				refresh();
+				return lasterr;
+			}
+			if(summary != "")
+				summary += ", ";
+			summary += "sync " + l.name + " pulled=" + string r9.pulled +
+				" pushed=" + string r9.pushed + " deleted=" + string r9.deleted +
+				" removed=" + string r9.removed +
+				" conflicts=" + string r9.conflicts;
+			continue;
+		}
 		user := l.user;
 		pass := l.pass;
 		if(user == ""){
@@ -1102,7 +1141,6 @@ dosync(name: string): string
 			}
 		}
 		cl: ref Client;
-		serr: string;
 		(cl, serr) = caldav->open(ref Collection(l.coll, l.url, ""),
 			ref Cred(user, pass), 30000);
 		if(cl == nil){
