@@ -687,9 +687,115 @@ Server.report(s: self ref Server, user, path: string,
 		bs = string body;
 	if(strstr(bs, "sync-collection") >= 0)
 		return syncop(s, coll, bs);
+	if(strstr(bs, "calendar-multiget") >= 0)
+		return multigetop(s, coll, bs);
 	if(strstr(bs, "calendar-query") < 0)
 		return resp(403, nil, nil, nil);
 	return queryop(s, coll, bs);
+}
+
+multigetop(s: ref Server, coll, req: string): ref Response
+{
+	hrefs := xmlhrefs(req);
+	if(hrefs == nil)
+		return resp(400, nil, nil, nil);
+	out := xmlhead();
+	n := 0;
+	for(l := hrefs; l != nil; l = tl l){
+		n++;
+		if(n > 50)
+			return limiterr();
+		h := hd l;
+		(_, uid, ok) := hrefuid(h, coll);
+		if(!ok){
+			out += missingresp(h);
+			continue;
+		}
+		e: ref Entry;
+		lerr: string;
+		(e, lerr) = caldev->lookup(s.store, coll, uid);
+		if(e == nil || lerr != nil){
+			out += missingresp(h);
+			continue;
+		}
+		(data, rerr) := caldev->read(s.store, coll, uid);
+		if(rerr != nil){
+			out += missingresp(h);
+			continue;
+		}
+		out += objdataresp(coll, e, string data);
+	}
+	out += "</D:multistatus>";
+	return xmlresp(207, out);
+}
+
+missingresp(href: string): string
+{
+	return "<D:response><D:href>" + xescp(href) +
+		"</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>";
+}
+
+# The collection and uid of a multiget href; the collection passed to the
+# report is the one the front end already authorised.
+hrefuid(h, coll: string): (string, string, int)
+{
+	if(h == nil || h == "")
+		return ("", "", 0);
+	for(i := 0; i < len h; i++)
+		if(h[i] == '?' || h[i] == '#'){
+			h = h[0:i];
+			break;
+		}
+	while(len h > 0 && h[len h-1] == '/')
+		h = h[0:len h-1];
+	j := len h;
+	while(j > 0 && h[j-1] != '/')
+		j--;
+	uid := h[j:];
+	cn := "";
+	if(j > 0){
+		k := j - 1;
+		while(k > 0 && h[k-1] != '/')
+			k--;
+		cn = h[k:j-1];
+	}
+	if(uid == "" || cn != coll || len uid <= 4 ||
+	   uid[len uid-4:] != ".ics")
+		return ("", "", 0);
+	uid = caldev->decuid(uid[0:len uid-4]);
+	if(!caldev->validuid(uid))
+		return ("", "", 0);
+	return (coll, uid, 1);
+}
+
+revstr(l: list of string): list of string
+{
+	r: list of string;
+	for(; l != nil; l = tl l)
+		r = hd l :: r;
+	return r;
+}
+
+xmlhrefs(body: string): list of string
+{
+	out: list of string;
+	for(;;){
+		i := strstr(body, "<D:href>");
+		tag := "<D:href>";
+		if(i < 0){
+			i = strstr(body, "<href>");
+			tag = "<href>";
+		}
+		if(i < 0)
+			break;
+		body = body[i+len tag:];
+		j := strstr(body, "</");
+		if(j < 0)
+			break;
+		out = body[0:j] :: out;
+		body = body[j:];
+	}
+	return revstr(out);
 }
 
 queryop(s: ref Server, coll, req: string): ref Response
@@ -1176,6 +1282,41 @@ unauth(): ref Httpd->Response
 	return ref Httpd->Response(401, "", authh, array of byte "Unauthorized\n");
 }
 
+# calsrv works in the single-user /calendars/local/ tree; a client at
+# /calendars/<user>/ must see its own hrefs.  Rewrite only the text of
+# D:href elements, never calendar-data.
+rewritehrefs(r: ref Httpd->Response, user: string): ref Httpd->Response
+{
+	if(r == nil || r.body == nil)
+		return r;
+	s := string r.body;
+	out := "";
+	open := "<D:href>";
+	close := "</D:href>";
+	for(;;){
+		i := strstr(s, open);
+		if(i < 0){
+			out += s;
+			break;
+		}
+		out += s[0:i+len open];
+		s = s[i+len open:];
+		j := strstr(s, close);
+		if(j < 0){
+			out += s;
+			break;
+		}
+		href := s[0:j];
+		if(strstr(href, "/calendars/local/") == 0)
+			href = "/calendars/" + user + "/" +
+				href[len "/calendars/local/":];
+		out += href + close;
+		s = s[j+len close:];
+	}
+	r.body = array of byte out;
+	return r;
+}
+
 xmlhttp(status: int, body: string): ref Httpd->Response
 {
 	h: list of ref Httpd->Header;
@@ -1293,13 +1434,13 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 			depth = -1;
 		else if(ds != nil)
 			depth = atoi(ds);
-		return convert(f.srv.propfind(user, local, depth));
+		return rewritehrefs(convert(f.srv.propfind(user, local, depth)), user);
 	"PROPPATCH" =>
 		return convert(f.srv.proppatch(user, local, r.body));
 	"MKCALENDAR" =>
 		return convert(f.srv.mkcalendar(user, local, r.body));
 	"REPORT" =>
-		return convert(f.srv.report(user, local, r.body));
+		return rewritehrefs(convert(f.srv.report(user, local, r.body)), user);
 	}
 	methodh: list of ref Httpd->Header;
 	methodh = ref Httpd->Header("Allow",

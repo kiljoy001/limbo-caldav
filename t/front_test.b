@@ -243,6 +243,8 @@ init(nil: ref Draw->Context, nil: list of string)
 		"Depth: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "propfind 207");
 	t.assert(strstr(resp, "getetag") > 0 && strstr(resp, "b.ics") > 0, "propfind listing");
+	t.assert(strstr(resp, "<D:href>/calendars/ann/cal/") > 0, "propfind user href");
+	t.assert(strstr(resp, "/calendars/local/") < 0, "propfind no local href");
 
 	rep := "<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name=\"VCALENDAR\"><C:comp-filter name=\"VEVENT\"/></C:comp-filter></C:filter></C:calendar-query>";
 	resp = roundtrip("REPORT /calendars/ann/cal/ HTTP/1.1\r\nHost: x\r\n" + ann +
@@ -250,6 +252,8 @@ init(nil: ref Draw->Context, nil: list of string)
 		"\r\nConnection: close\r\n\r\n" + rep);
 	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "report 207");
 	t.assert(strstr(resp, "UID:b") > 0, "report data");
+	t.assert(strstr(resp, "<D:href>/calendars/ann/cal/") > 0, "report user href");
+	t.assert(strstr(resp, "/calendars/local/") < 0, "report no local href");
 
 	resp = roundtrip("PUT /calendars/bob/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + bob +
 		"Content-Length: " + string len body + "\r\nConnection: close\r\n\r\n" + body);

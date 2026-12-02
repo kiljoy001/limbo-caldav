@@ -149,6 +149,15 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(string r.body, "u2.ics") >= 0, "report query href");
 	t.assert(strstr(string r.body, "UID:u2") >= 0, "report query data");
 
+	# REPORT calendar-multiget: the named object and a missing one.
+	mg := "<?xml version=\"1.0\"?><C:calendar-multiget xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:prop><D:getetag/><C:calendar-data/></D:prop><D:href>/calendars/local/cal/u2.ics</D:href><D:href>/calendars/local/cal/nope.ics</D:href></C:calendar-multiget>";
+	r = s.report("local", "/calendars/local/cal/", array of byte mg);
+	t.asserteq(r.status, 207, "multiget status");
+	t.assert(strstr(string r.body, "u2.ics") >= 0, "multiget present href");
+	t.assert(strstr(string r.body, "UID:u2") >= 0, "multiget data");
+	t.assert(strstr(string r.body, "nope.ics") >= 0, "multiget missing href");
+	t.assert(countsub(string r.body, "404 Not Found") >= 1, "multiget missing 404");
+
 	# calendar-query applies the component filter and time range.
 	r1 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:r1\r\n"+
 		"DTSTAMP:20260101T000000Z\r\nDTSTART:20260101T090000Z\r\n"+
