@@ -2093,8 +2093,12 @@ two transports: CalDAV over HTTP (`caldav.m`) and 9P to another
   is immediately visible to CalDAV clients and the tile.
 - **Outbox:** only for federation pushes that cannot be applied
   (remote down or conflict): `federation/<name>/outbox` holds the body
-  and base ETag, replayed when the remote returns.  Local 9P writes
-  need no outbox; the store is authoritative.
+  and base ETag, replayed when the remote returns.  A raise from the
+  transport (dead mount, module not loaded) is caught and treated as
+  the same transport error; when the link cannot even be mounted,
+  `caldev` still runs the local sync once so the pending pushes reach
+  the outbox.  Local 9P writes need no outbox; the store is
+  authoritative.
 - **Offline:** a failed run changes nothing; it stages downloads in
   `federation/tmp` and commits at the end, like the old design's
   staging (`.ref/caldev-design.md:180-196`).  `federation/log` keeps
@@ -2399,7 +2403,7 @@ offline/core half runs and the network tests skip with a reason.
 Two roots are built from `.ref/infernode-bin`: `build/root-a` (the
 server) and `build/root-b` (the client), so neither binds the host
 root.  All traffic is loopback.  `tools/twoemu_test.sh` implements
-phases 1-4 below with a per-run free port, pidfile-scoped cleanup and a
+phases 1-6 below with a per-run free port, pidfile-scoped cleanup and a
 listener-ready wait:
 
 - **No-auth smoke:** A runs `caldev -l tcp!127.0.0.1!<port> -A`; B
@@ -2423,8 +2427,23 @@ listener-ready wait:
   `auth=1` and reads/writes; success with that ACL shows the store is
   using the authenticated id, not the attaching uname.  A different
   signer key fails the mount, and `auth=1` without a key is refused.
-- **Still queued:** federation over 9P (`calsync -9p` import/two-way,
-  outbox replay) and the pre-auth connection cap / auth timeout /
+- **9P federation (phase 5):** B has a caldev link
+  `fed cal 9p!tcp!127.0.0.1!<port>` and the signer key; `ctl sync fed`
+  runs through `readlinks`/`dosync`/`ninepRemote`.  The first sync
+  imports A's objects.  A then creates `f` and edits `c` through the
+  authenticated 9P export; B creates `g` and edits `c` from its own
+  base.  The second sync pulls `f`, pushes `g`, keeps B's losing `c`
+  body under `federation/conflict/fed`, and leaves one live `c`.
+- **Outbox after a dead peer (phase 6):** A and the old B are stopped
+  and the auth port is polled until no listener remains.  B makes ten
+  local objects and syncs; the dial fails, so `calsync` stages all ten
+  pending puts in `federation/<name>/outbox` (op, uid, If-Match, body)
+  and does not advance the cursor.  B's published tree is unchanged
+  apart from its own commits.  A restarts on the same store and port;
+  B syncs again, the outbox replays first, and each uid gets exactly
+  one put in A's log.  Both sides end with the same live UIDs, bodies
+  and ETags.
+- **Still queued:** the pre-auth connection cap / auth timeout /
   wrong-key rate limit.
 
 ---
