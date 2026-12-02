@@ -378,6 +378,34 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 		(data, err) = readpath("/mnt/cal/calendars/local/cal/net1.ics");
 		t.assert(err == nil && data != nil, "net write visible locally: " + err);
+		# The local ETag sidecar must be the committed one.
+		(data, err) = readpath("/mnt/cal/calendars/local/cal/net1.etag");
+		t.assert(err == nil && data != nil && len data > 2,
+			"net write etag locally: " + err);
+		if(data != nil)
+			t.assertseq(string data, etag(net1) + "\n",
+				"net etag matches the body");
+		efd := sys->open("/mnt/cal/calendars/local/cal/net1.etag", Sys->OREAD);
+		t.assert(efd != nil, "etag open for stat");
+		if(efd != nil){
+			(ok, ed) := sys->fstat(efd);
+			t.assert(ok == 0 && int ed.length == len(etag(net1)) + 1,
+				"etag stat length");
+			efd = nil;
+		}
+		(data, err) = readpath("/mnt/calnet/calendars/local/cal/net1.etag");
+		t.assert(err == nil && data != nil && len data > 2,
+			"net write etag remotely: " + err);
+		# Reverse: a local write, then the remote ETag sidecar.
+		net2 := ics("net2", "20260123T110000Z", "20260123T120000Z", "Net2", "");
+		lfd := sys->create("/mnt/cal/calendars/local/cal/net2.ics", Sys->OWRITE, 8r666);
+		if(lfd != nil){
+			sys->write(lfd, net2, len net2);
+			lfd = nil;
+		}
+		(data, err) = readpath("/mnt/calnet/calendars/local/cal/net2.etag");
+		t.assert(err == nil && data != nil && len data > 2,
+			"local write etag remotely: " + err);
 		sys->unmount(nil, "/mnt/calnet");
 	}
 

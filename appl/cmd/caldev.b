@@ -658,6 +658,7 @@ dirgen(path: big): (ref Sys->Dir, string)
 	name := "/";
 	mode := 8r444;
 	isdir := 0;
+	dlen := big 0;
 	case t {
 	Qroot => isdir = 1; mode = 8r555;
 	Qctl => name = "ctl"; mode = 8r666;
@@ -690,11 +691,13 @@ dirgen(path: big): (ref Sys->Dir, string)
 		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
 		name = caldev->encuid(objs[i].uid) + ".ics"; mode = 8r666;
+		dlen = big objs[i].size;
 	Qetag =>
 		i := qa(path);
 		if(i >= len objs || objs[i] == nil)
 			return (nil, Enotfound);
 		name = caldev->encuid(objs[i].uid) + ".etag";
+		dlen = big (len(objs[i].etag) + 1);
 	Qtasksdir => name = "tasks"; isdir = 1; mode = 8r555;
 	Qtaskindex => name = "index";
 	Qtaskdate => name = datestr(qa(path));
@@ -704,11 +707,13 @@ dirgen(path: big): (ref Sys->Dir, string)
 		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
 		name = caldev->encuid(todos[i].uid) + ".ics";
+		dlen = big todos[i].size;
 	Qtasketag =>
 		i := qa(path);
 		if(i >= len todos || todos[i] == nil)
 			return (nil, Enotfound);
 		name = caldev->encuid(todos[i].uid) + ".etag";
+		dlen = big (len(todos[i].etag) + 1);
 	Qdaydir => name = "day"; isdir = 1; mode = 8r555;
 	Qdayfile or Qdayjson => name = datestr(qa(path));
 	Qrangedir => name = "range"; isdir = 1; mode = 8r555;
@@ -716,6 +721,7 @@ dirgen(path: big): (ref Sys->Dir, string)
 	}
 	d := ref sys->zerodir;
 	d.name = name;
+	d.length = dlen;
 	d.uid = "inferno";
 	d.gid = "inferno";
 	d.mode = mode;
