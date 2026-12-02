@@ -130,6 +130,8 @@ init(nil: ref Draw->Context, args: list of string)
 		else{
 			fd = nil;
 			sys->print("lock ok\n");
+			# hold the mount open while the peer tries the lock
+			sys->sleep(30000);
 		}
 	* =>
 		err = "unknown action " + action;
