@@ -1,21 +1,29 @@
 #!/bin/sh
-# Two-emu no-auth 9P smoke.  A exports with caldev -l ... -A; B mounts
-# with caldev9p (auth=0) and reads A's object, writes its own, and lists
-# both.  Loopback only.  The conflict and HTTP-race phases are separate.
+# Two-emu 9P/federation test: both-side writes, reload ETags, one lock
+# winner, conflict with both bodies.  Loopback only; one A per run.
 
 set -e
 
 repo=/home/scott/Repo/limbo-caldav
 base=$repo/build/twoemu-$PPID-$$
-port=45641
 work=$repo/.scratch/twoemu-$PPID-$$
 limbo=$repo/.ref/infernode-bin/limbo
 mods="-I $repo/.ref/infernode-bin/module -I $repo/module"
+port=
 
-mkdir -p "$work" "$base"
-mkdir -p "$repo/build/root/dis/lib"
+mkdir -p "$work" "$base" "$repo/build/root/dis/lib"
 
-# Build the command, client, seed and the new client module.
+# A port with no TCP socket at all (LISTEN or established), not just no
+# listener: 46000 was held by an established host connection.
+for p in $(seq 46000 46200); do
+	if ! ss -tan 2>/dev/null | grep -q ":$p "; then
+		port=$p
+		break
+	fi
+done
+[ -n "$port" ] || { echo "twoemu: no free loopback port" >&2; exit 1; }
+echo "$port" > "$work/port"
+
 $limbo $mods -o "$repo/build/root/dis/lib/caldev9p.dis" \
 	"$repo/appl/lib/caldev9p.b"
 $limbo $mods -o "$repo/build/root/dis/caldev.dis" "$repo/appl/cmd/caldev.b"
@@ -23,13 +31,9 @@ $limbo $mods -o "$repo/build/root/dis/c9p_client.dis" \
 	"$repo/tools/c9p_client.b"
 $limbo $mods -o "$repo/build/root/dis/seed_store.dis" \
 	"$repo/tools/seed_store.b"
+$limbo $mods -o "$repo/build/root/dis/lockwrite.dis" \
+	"$repo/tools/lockwrite.b"
 
-if ss -ltn 2>/dev/null | grep -q ":$port "; then
-	echo "twoemu: port $port is in use" >&2
-	exit 1
-fi
-
-# Two roots from the reference distribution, then our binaries/modules.
 for r in a b; do
 	cp -a "$repo/.ref/infernode-bin" "$base/root-$r"
 	chmod -R u+w "$base/root-$r"
@@ -37,14 +41,15 @@ for r in a b; do
 	cp "$repo/build/root/dis/caldev.dis" "$base/root-$r/dis/caldev.dis"
 	cp "$repo/build/root/dis/c9p_client.dis" "$base/root-$r/dis/c9p_client.dis"
 	cp "$repo/build/root/dis/seed_store.dis" "$base/root-$r/dis/seed_store.dis"
+	cp "$repo/build/root/dis/lockwrite.dis" "$base/root-$r/dis/lockwrite.dis"
 	cp -a "$repo/build/root/module/." "$base/root-$r/module/"
 	cp "$repo/build/root/lib/tzdata" "$base/root-$r/lib/tzdata"
 	mkdir -p "$base/root-$r/store"
 done
 
-# Seed A's store and the object A will write locally.
 "$base/root-a/emu" -r "$base/root-a" /dis/seed_store.dis /store \
 	> "$work/seed.log" 2>&1
+
 cat > "$work/a.ics" <<'EOF'
 BEGIN:VCALENDAR
 VERSION:2.0
@@ -58,27 +63,79 @@ SUMMARY:From A
 END:VEVENT
 END:VCALENDAR
 EOF
+cat > "$work/a2.ics" <<'EOF'
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//limbo-caldav//EN
+BEGIN:VEVENT
+UID:a
+DTSTAMP:20260101T000000Z
+DTSTART:20260115T090000Z
+DTEND:20260115T100000Z
+SUMMARY:From A v2
+END:VEVENT
+END:VCALENDAR
+EOF
 cp "$work/a.ics" "$base/root-a/tmp/a.ics"
+cp "$work/a2.ics" "$base/root-a/tmp/a2.ics"
+
+killpid()
+{
+	f=$work/$1.pid
+	[ -f "$f" ] || return 0
+	pid=$(cat "$f")
+	if [ -r "/proc/$pid/cmdline" ] &&
+	   grep -aqF "$base/root-$1" "/proc/$pid/cmdline"; then
+		kill "$pid" 2>/dev/null || true
+		wait "$pid" 2>/dev/null || true
+	fi
+	rm -f "$f"
+}
 
 cleanup()
 {
-	if [ -n "${apid:-}" ]; then
-		kill "$apid" 2>/dev/null || true
-		wait "$apid" 2>/dev/null || true
-	fi
+	killpid a
+	killpid b
+	n=0
+	while ss -tan 2>/dev/null | grep -q ":$port "; do
+		sleep 0.1
+		n=$((n + 1))
+		[ "$n" -gt 50 ] && break
+	done
 }
 trap cleanup EXIT INT TERM
 
-# A: export on loopback, then write its local object through the mount.
 "$base/root-a/emu" -r "$base/root-a" /dis/sh.dis -c \
 	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$port -A & \
-	 sleep 3; cp /tmp/a.ics /mnt/cal/calendars/local/cal/a.ics; \
+	 sleep 3; cat /mnt/cal/status > /tmp/a-status; \
+	 cat /store/config > /tmp/a-config; \
+	 cp /tmp/a.ics /mnt/cal/calendars/local/cal/a.ics; \
+	 cat /mnt/cal/calendars/local/cal/a.etag > /tmp/a-base; \
 	 sleep 8; ls /mnt/cal/calendars/local/cal > /tmp/a-list; \
 	 cat /mnt/cal/calendars/local/cal/a.etag > /tmp/a-etag; \
 	 cat /mnt/cal/calendars/local/cal/b.etag > /tmp/b-etag; \
-	 cat /mnt/cal/calendars/local/cal/b.ics > /tmp/a-read-b; sleep 2" \
+	 cat /mnt/cal/calendars/local/cal/b.ics > /tmp/a-read-b; \
+	 sleep 14; ls /mnt/cal/calendars/local/cal > /tmp/lock-list; \
+	 /dis/lockwrite.dis -s /store -m /mnt/cal -c cal -u a \
+		-b /tmp/a2.ics -e /tmp/a-base -n two; sleep 2" \
 	> "$work/a.log" 2>&1 &
 apid=$!
+echo "$apid" > "$work/a.pid"
+
+# Wait for A's listener on the chosen port before B dials.
+n=0
+while [ "$n" -lt 50 ]; do
+	ss -ltn 2>/dev/null | grep -q ":$port " && break
+	sleep 0.2
+	n=$((n + 1))
+done
+if ! ss -ltn 2>/dev/null | grep -q ":$port "; then
+	echo "twoemu: A listener did not come up on $port" >&2
+	cat "$work/a.log" >&2
+	cat "$base/root-a/tmp/a-status" >&2 2>/dev/null || true
+	cat "$base/root-a/tmp/a-config" >&2 2>/dev/null || true
+	exit 1
+fi
 
 sleep 8
 
@@ -93,7 +150,7 @@ grep -q 'SUMMARY:From A' "$work/read-a.log" || {
 	"tcp!127.0.0.1!$port" /mnt/caldev cal b 'From B' \
 	> "$work/write-b.log" 2>&1
 grep -q 'c9p write ok' "$work/write-b.log" || {
-	echo "twoemu: B did not write" >&2
+	echo "twoemu: B did not write b" >&2
 	cat "$work/write-b.log" >&2
 	exit 1
 }
@@ -104,13 +161,11 @@ grep -q 'a.ics' "$work/list-b.log" && grep -q 'b.ics' "$work/list-b.log" || {
 	cat "$work/list-b.log" >&2
 	exit 1
 }
-
 "$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis etag \
 	"tcp!127.0.0.1!$port" /mnt/caldev cal a > "$work/etag-b-a.log" 2>&1
 "$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis etag \
 	"tcp!127.0.0.1!$port" /mnt/caldev cal b > "$work/etag-b-b.log" 2>&1
 
-# Let A's shell finish its post-write reads.
 sleep 9
 grep -q 'a.ics' "$base/root-a/tmp/a-list" &&
 	grep -q 'b.ics' "$base/root-a/tmp/a-list" || {
@@ -129,25 +184,93 @@ head -1 "$base/root-a/tmp/b-etag" > "$work/a-etag-b.one"
 grep '^"' "$work/etag-b-b.log" | head -1 > "$work/b-etag-b.one"
 cmp -s "$work/a-etag.one" "$work/b-etag-a.one" || {
 	echo "twoemu: a.etag differs after reload" >&2
-	cat "$work/a-etag.one" "$work/b-etag-a.one" >&2
 	exit 1
 }
 cmp -s "$work/a-etag-b.one" "$work/b-etag-b.one" || {
 	echo "twoemu: b.etag differs after reload" >&2
-	cat "$work/a-etag-b.one" "$work/b-etag-b.one" >&2
 	exit 1
 }
-aseq=$(grep '^put cal a ' "$base/root-a/store/index.log" | tail -1 | awk '{print $4}')
-bseq=$(grep '^put cal b ' "$base/root-a/store/index.log" | tail -1 | awk '{print $4}')
+aseq=$(grep '^put cal a ' "$base/root-a/store/index.log" | tail -1 |
+	awk '{print $4}')
+bseq=$(grep '^put cal b ' "$base/root-a/store/index.log" | tail -1 |
+	awk '{print $4}')
 if [ -z "$aseq" ] || [ -z "$bseq" ] || [ "$bseq" -le "$aseq" ]; then
 	echo "twoemu: seq did not increase ($aseq, $bseq)" >&2
 	exit 1
 fi
-
-# A must see B's object on disk as well.
-if ! find "$base/root-a/store/objects/cal/b" -name '*.ics' | grep -q .; then
+find "$base/root-a/store/objects/cal/b" -name '*.ics' | grep -q . || {
 	echo "twoemu: A's store has no B object" >&2
 	exit 1
-fi
-
+}
 echo "twoemu: PASS phase 1 (both sides read/write, seq $aseq < $bseq, etags match)"
+
+# Phase 2: B holds the lock from a live process and writes a new a.
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis lock \
+	"tcp!127.0.0.1!$port" /mnt/caldev cal a > "$work/lock-b.log" 2>&1 &
+bpid=$!
+echo "$bpid" > "$work/b.pid"
+n=0
+while [ "$n" -lt 50 ]; do
+	grep -q 'lock ok' "$work/lock-b.log" && break
+	sleep 0.1
+	n=$((n + 1))
+done
+grep -q 'lock ok' "$work/lock-b.log" || {
+	echo "twoemu: B could not take the lock" >&2
+	cat "$work/lock-b.log" >&2
+	exit 1
+}
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis write \
+	"tcp!127.0.0.1!$port" /mnt/caldev cal a 'From B v2' \
+	> "$work/write-a2.log" 2>&1
+grep -q 'c9p write ok' "$work/write-a2.log" || {
+	echo "twoemu: B could not write a's new version" >&2
+	cat "$work/write-a2.log" >&2
+	exit 1
+}
+
+sleep 16
+grep -q 'a.lock' "$base/root-a/tmp/lock-list" || {
+	echo "twoemu: A's listing did not show the held lock" >&2
+	cat "$base/root-a/tmp/lock-list" >&2
+	exit 1
+}
+grep -q 'lockprobe present' "$work/a.log" || {
+	echo "twoemu: A's lock probe did not see the lock" >&2
+	cat "$work/a.log" >&2
+	exit 1
+}
+grep -q 'lost conflict' "$work/a.log" || {
+	echo "twoemu: A did not report the conflict" >&2
+	cat "$work/a.log" >&2
+	exit 1
+}
+conf=$base/root-a/store/federation/conflict/two
+[ -f "$conf/a.local.ics" ] && [ -f "$conf/a.remote.ics" ] || {
+	echo "twoemu: conflict files missing" >&2
+	exit 1
+}
+grep -q 'From A v2' "$conf/a.local.ics" || {
+	echo "twoemu: local conflict body missing" >&2
+	exit 1
+}
+grep -q 'From B v2' "$conf/a.remote.ics" || {
+	echo "twoemu: remote conflict body missing" >&2
+	exit 1
+}
+[ "$(find "$base/root-a/store/locks/cal" -name a | wc -l)" -eq 1 ] || {
+	echo "twoemu: expected exactly one a.lock" >&2
+	exit 1
+}
+aputs=$(grep -c '^put cal a ' "$base/root-a/store/index.log")
+[ "$aputs" -eq 3 ] || {
+	echo "twoemu: expected three a puts (seed, A, B), got $aputs" >&2
+	exit 1
+}
+lseq=$(grep '^put cal a ' "$base/root-a/store/index.log" | tail -1 |
+	awk '{print $4}')
+grep -q 'From B v2' "$base/root-a/store/objects/cal/a/$lseq.ics" || {
+	echo "twoemu: the live object is not B's body" >&2
+	exit 1
+}
+echo "twoemu: PASS phase 2 (lock visible, conflict has both bodies, live is B, $aputs puts)"
