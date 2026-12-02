@@ -26,6 +26,9 @@ Calsync: module
 		items:	array of ref Caldav->Item;
 		failput:	int;
 		failmultiget:	int;
+		raiseget:	int;
+		raiseput:	int;
+		raisesync:	int;
 		puts:		int;
 		sync:	fn(r: self ref Remote, token: string):
 				(array of ref Caldav->Change, string, string);

@@ -160,8 +160,13 @@ Remote.sync(r: self ref Remote, token: string):
 {
 	if(r.kind == 0)
 		return r.client.sync(token);
-	if(r.kind == 2)
+	if(r.kind == 2){
+		if(r.raisesync > 0){
+			r.raisesync--;
+			raise "stub transport";
+		}
 		return (r.changes, "stub", nil);
+	}
 	(ents, err) := nineplist(r.mnt);
 	if(err != nil)
 		return (nil, "", "offline: " + err);
@@ -197,7 +202,13 @@ Remote.multiget(r: self ref Remote, hrefs: array of string):
 			r.failmultiget--;
 			return (nil, "offline: injected");
 		}
-		return (r.items, nil);
+		out: array of ref Caldav->Item;
+		for(i := 0; i < len hrefs; i++){
+			(it, e) := r.get(hrefs[i]);
+			if(e == nil)
+				out = additem(out, it);
+		}
+		return (out, nil);
 	}
 	out: array of ref Caldav->Item;
 	for(i := 0; i < len hrefs; i++){
@@ -213,6 +224,10 @@ Remote.get(r: self ref Remote, href: string): (ref Caldav->Item, string)
 	if(r.kind == 0)
 		return r.client.get(href);
 	if(r.kind == 2){
+		if(r.raiseget > 0){
+			r.raiseget--;
+			raise "stub transport";
+		}
 		for(i := 0; i < len r.items; i++)
 			if(r.items[i] != nil && r.items[i].href == href)
 				return (r.items[i], nil);
@@ -238,6 +253,10 @@ Remote.put(r: self ref Remote, href: string, data: array of byte,
 		return r.client.put(href, data, ifmatch);
 	if(r.kind == 2){
 		r.puts++;
+		if(r.raiseput > 0){
+			r.raiseput--;
+			raise "stub transport";
+		}
 		if(r.failput > 0){
 			r.failput--;
 			return ("", "offline: injected");
@@ -669,7 +688,7 @@ open(st: ref Store, cl: ref Client, name, coll: string): (ref Sync, string)
 	ensuredir(root);
 	ensuredir(root + "/conflict");
 	ensuredir(root + "/" + name);
-	s := ref Sync(st, ref Remote(0, cl, nil, cl.col.url, nil, nil, 0, 0, 0), name, coll,
+	s := ref Sync(st, ref Remote(0, cl, nil, cl.col.url, nil, nil, 0, 0, 0, 0, 0, 0), name, coll,
 		"", big 0, nil);
 	loadstate(s);
 	return (s, nil);
@@ -679,6 +698,7 @@ opennine(st: ref Store, mnt: string, name, coll: string): (ref Sync, string)
 {
 	sys = load Sys Sys->PATH;
 	caldev = load Caldev Caldev->PATH;
+	caldav = load Caldav Caldav->PATH;
 	if(sys == nil || caldev == nil)
 		return (nil, "proto: missing module");
 	if(st == nil || mnt == nil || mnt == "")
@@ -698,7 +718,7 @@ opennine(st: ref Store, mnt: string, name, coll: string): (ref Sync, string)
 	base := mnt;
 	if(!hassuffix(base, "/"))
 		base += "/";
-	s := ref Sync(st, ref Remote(1, nil, base, base, nil, nil, 0, 0, 0), name, coll,
+	s := ref Sync(st, ref Remote(1, nil, base, base, nil, nil, 0, 0, 0, 0, 0, 0), name, coll,
 		"", big 0, nil);
 	loadstate(s);
 	return (s, nil);
@@ -730,6 +750,40 @@ openremote(st: ref Store, rem: ref Remote, name, coll: string): (ref Sync, strin
 	return (s, nil);
 }
 
+# A Remote that raised is a transport failure: save the local changes
+# since the cursor so the next run can replay them.  Used only when the
+# outbox is empty, so a repeated failure does not duplicate records.
+outboxchanges(s: ref Sync, head0: big): string
+{
+	if(outboxlist(outboxdir(s)) != nil)
+		return nil;
+	(ch, e) := caldev->changes(s.store, s.coll, s.cursor);
+	if(e != nil)
+		return e;
+	for(i := 0; i < len ch; i++){
+		uid := ch[i].uid;
+		be := baseetag(s, uid);
+		if(ch[i].deleted){
+			if(be != "")
+				saveoutbox(s, uid, "delete", be, nil, i);
+			continue;
+		}
+		le: ref Entry;
+		(le, e) = caldev->lookup(s.store, s.coll, uid);
+		if(le == nil || le.etag != ch[i].etag || (be != "" && be == le.etag))
+			continue;
+		d: array of byte;
+		(d, e) = caldev->read(s.store, s.coll, uid);
+		if(e != nil)
+			continue;
+		im := be;
+		if(im == "")
+			im = "*";
+		saveoutbox(s, uid, "put", im, d, i);
+	}
+	return nil;
+}
+
 run(s: ref Sync): (ref Result, string)
 {
 	st := s.store;
@@ -755,11 +809,20 @@ run(s: ref Sync): (ref Result, string)
 	# transport failure leaves the token where it was.
 	rc: array of ref Caldav->Change;
 	ntok, serr: string;
-	(rc, ntok, serr) = s.remote.sync(s.token);
-	if(serr != nil && caldav->errclass(serr) == caldav->Eparse)
-		(rc, ntok, serr) = s.remote.sync("");
-	if(serr != nil)
+	{
+		(rc, ntok, serr) = s.remote.sync(s.token);
+		if(serr != nil && caldav != nil &&
+		   caldav->errclass(serr) == caldav->Eparse)
+			(rc, ntok, serr) = s.remote.sync("");
+	} exception e {
+	"*" =>
+		outboxchanges(s, head0);
+		return (nil, "offline: " + e);
+	}
+	if(serr != nil){
+		outboxchanges(s, head0);
 		return (nil, serr);
+	}
 	nf := 0;
 	i: int;
 	for(i = 0; i < len rc; i++)
@@ -775,9 +838,17 @@ run(s: ref Sync): (ref Result, string)
 	items: array of ref Item;
 	if(nf > 0){
 		ierr: string;
-		(items, ierr) = s.remote.multiget(hrefs);
-		if(ierr != nil)
+		{
+			(items, ierr) = s.remote.multiget(hrefs);
+		} exception e {
+		"*" =>
+			outboxchanges(s, head0);
+			return (nil, "offline: " + e);
+		}
+		if(ierr != nil){
+			outboxchanges(s, head0);
 			return (nil, ierr);
+		}
 	}
 	# Stage every downloaded body before changing the published tree.
 	tmpdir := s.store.st.root + "/federation/tmp/" + s.name;
@@ -907,7 +978,13 @@ run(s: ref Sync): (ref Result, string)
 		if(im == "")
 			im = "*";
 		etag, perr: string;
-		(etag, perr) = s.remote.put(hrefof(s, uid), d, im);
+		{
+			(etag, perr) = s.remote.put(hrefof(s, uid), d, im);
+		} exception e {
+		"*" =>
+			outboxchanges(s, head0);
+			return (nil, "offline: " + e);
+		}
 		if(perr == nil){
 			setbase(s, uid, etag);
 			r.pushed++;

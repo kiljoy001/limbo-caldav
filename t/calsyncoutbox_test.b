@@ -62,7 +62,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	(xe, e) = caldev->write(st, "cal", "x", event("x", "Local"));
 	t.assert(e == nil, "local write: " + e);
 
-	rem := ref Remote(2, nil, nil, "http://stub/", nil, nil, 0, 0, 0);
+	rem := ref Remote(2, nil, nil, "http://stub/", nil, nil, 0, 0, 0, 0, 0, 0);
 	s: ref Sync;
 	(s, e) = calsync->openremote(st, rem, "o", "cal");
 	t.assert(s != nil, "open: " + e);
@@ -89,13 +89,29 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(len dirnames(outdir) == 0, "outbox drained");
 	t.assert(caldev->head(st) == big 1, "no duplicate local seq");
 
+	# A Remote that raises is a transport failure, not a Broken.
+	ze: ref Entry;
+	(ze, e) = caldev->write(st, "cal", "z", event("z", "Raised"));
+	t.assert(e == nil, "z write: " + e);
+	cur := s.cursor;
+	rem.raiseput = 1;
+	(rr, e) = calsync->run(s);
+	t.assert(rr == nil && e != nil, "raised put reported");
+	t.assert(s.cursor == cur, "raised put cursor unchanged");
+	t.assert(len dirnames(outdir) == 1, "raised put outbox record");
+	rem.raiseput = 0;
+	(rr, e) = calsync->run(s);
+	t.assert(rr != nil && e == nil, "raised put replay: " + e);
+	t.assert(len dirnames(outdir) == 0, "raised put outbox drained");
+	t.assert(caldev->head(st) == big 2, "raised put no duplicate seq");
+
 	# Pull transport failure leaves the tree and a clean tmp.
 	root2 := "/tmp/calsync-pull-" + epoch();
 	sys->create(root2, Sys->OREAD, 8r777|Sys->DMDIR);
 	st2: ref Store;
 	(st2, e) = caldev->initstore(root2);
 	t.assert(st2 != nil, "store2: " + e);
-	rem2 := ref Remote(2, nil, nil, "http://stub/", nil, nil, 0, 0, 0);
+	rem2 := ref Remote(2, nil, nil, "http://stub/", nil, nil, 0, 0, 0, 0, 0, 0);
 	rem2.changes = array[1] of ref Caldav->Change;
 	rem2.changes[0] = ref Caldav->Change("http://stub/y.ics", "\"e\"", 0);
 	rem2.items = array[1] of ref Caldav->Item;
@@ -111,6 +127,38 @@ init(nil: ref Draw->Context, nil: list of string)
 	(le2, e) = caldev->lookup(st2, "cal", "y");
 	t.assert(le2 == nil, "failed pull left no object");
 	t.assert(s2.cursor == big 0, "pull cursor unchanged");
+
+	# A raised get inside multiget is also a transport failure.
+	rem2.failmultiget = 0;
+	rem2.raiseget = 1;
+	(rr, e) = calsync->run(s2);
+	t.assert(rr == nil && e != nil, "raised get reported");
+	t.assert(s2.cursor == big 0, "raised get cursor unchanged");
+	(le2, e) = caldev->lookup(st2, "cal", "y");
+	t.assert(le2 == nil, "raised get left no object");
+	t.assert(len dirnames(root2 + "/federation/outbox/p") == 0,
+		"raised get no outbox");
+
+	# A raised sync (dead mount, as caldev reports when the listener is
+	# gone) must stage the pending push instead of a Broken.
+	rem2.raiseget = 0;
+	we: ref Entry;
+	(we, e) = caldev->write(st2, "cal", "w", event("w", "Pending"));
+	t.assert(e == nil, "pending write: " + e);
+	rem2.raisesync = 1;
+	(rr, e) = calsync->run(s2);
+	t.assert(rr == nil && e != nil, "raised sync reported: " + e);
+	t.assert(s2.cursor == big 0, "raised sync cursor unchanged");
+	(le2, e) = caldev->lookup(st2, "cal", "w");
+	t.assert(le2 != nil && e == nil, "raised sync kept local w");
+	ob := dirnames(root2 + "/federation/outbox/p");
+	t.assert(len ob == 1, "raised sync one outbox record");
+	rem2.raisesync = 0;
+	(rr, e) = calsync->run(s2);
+	t.assert(rr != nil && e == nil, "raised sync replay: " + e);
+	t.assert(len dirnames(root2 + "/federation/outbox/p") == 0,
+		"raised sync outbox drained");
+	t.assert(rem2.puts == 1, "raised sync replayed once");
 
 	testing->reap();
 	finish(t);

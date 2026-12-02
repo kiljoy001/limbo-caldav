@@ -1101,7 +1101,20 @@ dosync(name: string): string
 			}
 			me := c9p->mount(ref Mount(addr, keyspec, "none", auth), mnt);
 			if(me != nil){
+				# The mount is gone, but calsync still owns the
+				# pending local changes: let run stage them into the
+				# outbox before reporting the transport error.
+				m9: ref Sync;
+				mr: ref Result;
+				(m9, serr) = calsync->opennine(store,
+					mnt + "/calendars/local/" + l.coll,
+					l.name, l.coll);
+				if(m9 != nil){
+					(mr, serr) = calsync->run(m9);
+					mr = mr;
+				}
 				lasterr = "sync " + l.name + ": " + me;
+				refresh();
 				return lasterr;
 			}
 			s9: ref Sync;
