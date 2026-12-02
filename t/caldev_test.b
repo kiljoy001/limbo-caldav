@@ -406,7 +406,33 @@ init(nil: ref Draw->Context, nil: list of string)
 		(data, err) = readpath("/mnt/calnet/calendars/local/cal/net2.etag");
 		t.assert(err == nil && data != nil && len data > 2,
 			"local write etag remotely: " + err);
+		# The advisory lock must mean the same from both paths.
+		rl := sys->create("/mnt/calnet/calendars/local/cal/net1.lock",
+			Sys->OWRITE|Sys->OEXCL, 8r666);
+		t.assert(rl != nil, "remote lock create");
+		rl = nil;
+		(data, err) = readpath("/mnt/cal/calendars/local/cal/net1.lock");
+		t.assert(err == nil && data != nil, "local sees remote lock");
+		ll := sys->create("/mnt/cal/calendars/local/cal/net1.lock",
+			Sys->OWRITE|Sys->OEXCL, 8r666);
+		t.assert(ll == nil, "local lock refused while remote holds");
+		if(ll != nil)
+			ll = nil;
+		ll = sys->create("/mnt/cal/calendars/local/cal/net2.lock",
+			Sys->OWRITE|Sys->OEXCL, 8r666);
+		t.assert(ll != nil, "local lock create");
+		ll = nil;
+		rl = sys->create("/mnt/calnet/calendars/local/cal/net2.lock",
+			Sys->OWRITE|Sys->OEXCL, 8r666);
+		t.assert(rl == nil, "remote lock refused while local holds");
+		if(rl != nil)
+			rl = nil;
 		sys->unmount(nil, "/mnt/calnet");
+		nl := sys->create("/mnt/cal/calendars/local/cal/net1.lock",
+			Sys->OWRITE|Sys->OEXCL, 8r666);
+		t.assert(nl == nil, "remote lock survives unmount");
+		if(nl != nil)
+			nl = nil;
 	}
 
 	keyfile := root + "/testkey";
