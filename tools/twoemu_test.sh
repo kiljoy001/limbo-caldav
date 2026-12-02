@@ -447,3 +447,175 @@ grep -q 'From auth B' "$base/root-b/storeb/objects/cal/c/"*.ics || {
 	exit 1
 }
 echo "twoemu: PASS phase 5 (9p link import, both-side edits converge, c conflict kept)"
+
+
+# Phase 6: deterministic outbox.  Stop A and B completely, make B's
+# edits, run ctl sync (dial fails); calsync stages the pending pushes in
+# the outbox.  Restart A, sync again, and replay each push exactly once.
+killpid b
+killpid a
+n=0
+while ss -ltn 2>/dev/null | grep -q ":$authport "; do
+	sleep 0.1
+	n=$((n + 1))
+	[ "$n" -gt 50 ] && break
+done
+[ "$n" -lt 50 ] || { echo "twoemu: A listener did not close" >&2; exit 1; }
+
+# Live body of an object: the highest sequence revision in its dir.
+livebody()
+{
+	d="$1/objects/cal/$2"
+	last=$(ls "$d" 2>/dev/null | grep '\.ics$' | sort -n | tail -1)
+	[ -n "$last" ] && sha1sum "$d/$last" | awk '{print $1}'
+}
+
+statef=$base/root-b/storeb/federation/fed/state
+cur0=$(sed -n 's/^cursor //p' "$statef" 2>/dev/null)
+[ -n "$cur0" ] || { echo "twoemu: no B cursor before phase 6" >&2; exit 1; }
+c0=$(livebody "$base/root-b/storeb" c)
+live0=$(cd "$base/root-b/storeb/objects/cal" && ls -d */ 2>/dev/null | tr -d / | sort | tr '\n' ' ')
+for n in 0 1 2 3 4 5 6 7 8 9; do
+	"$base/root-b/emu" -r "$base/root-b" /dis/storeput.dis -r /storeb \
+		-u "q$n" -s "Pending $n" > "$work/q$n.log" 2>&1
+done
+outdir=$base/root-b/storeb/federation/outbox/fed
+rm -rf "$outdir"
+
+"$base/root-b/emu" -r "$base/root-b" /dis/sh.dis -c \
+	"/dis/caldev.dis -r /storeb -m /mnt/calb5 -f /links \
+	 -k /store-testkey & sleep 3; \
+	 echo 'sync fed' > /mnt/calb5/ctl; sleep 60" \
+	> "$work/b-down.log" 2>&1 &
+bpid=$!
+echo "$bpid" > "$work/b.pid"
+n=0
+while [ -z "$(find "$outdir" -name '*.op' 2>/dev/null)" ]; do
+	sleep 0.2
+	n=$((n + 1))
+	[ "$n" -gt 150 ] && break
+done
+killpid b
+[ -n "$(find "$outdir" -name '*.op' 2>/dev/null)" ] || {
+	echo "twoemu: no outbox while A was down" >&2
+	cat "$work/b-down.log" >&2
+	exit 1
+}
+outcount=0
+for f in "$outdir"/*.op; do
+	[ -f "$f" ] || continue
+	outcount=$((outcount + 1))
+	head -1 "$f" | grep -q '^put q[0-9] ' || {
+		echo "twoemu: bad outbox header in $f" >&2
+		cat "$f" >&2
+		exit 1
+	}
+	grep -q 'SUMMARY:Pending ' "$f" || {
+		echo "twoemu: no body in outbox record $f" >&2
+		exit 1
+	}
+done
+[ "$outcount" -eq 10 ] || {
+	echo "twoemu: $outcount outbox records (want 10)" >&2
+	exit 1
+}
+for n in 0 1 2 3 4 5 6 7 8 9; do
+	c=$(grep -l "^put q$n " "$outdir"/*.op | wc -l)
+	[ "$c" -eq 1 ] || {
+		echo "twoemu: q$n has $c outbox records (want one)" >&2
+		exit 1
+	}
+done
+cur1=$(sed -n 's/^cursor //p' "$statef" 2>/dev/null)
+[ "$cur0" = "$cur1" ] || {
+	echo "twoemu: cursor moved while A was down ($cur0 -> $cur1)" >&2
+	exit 1
+}
+c1=$(livebody "$base/root-b/storeb" c)
+[ "$c0" = "$c1" ] || {
+	echo "twoemu: B changed a published object while A was down" >&2
+	exit 1
+}
+live1=$(cd "$base/root-b/storeb/objects/cal" && ls -d */ 2>/dev/null | tr -d / | sort | tr '\n' ' ')
+for n in 0 1 2 3 4 5 6 7 8 9; do
+	find "$base/root-b/storeb/objects/cal/q$n" -name '*.ics' | grep -q . || {
+		echo "twoemu: B lost local q$n" >&2
+		exit 1
+	}
+	case "$live1" in
+	*"q$n "*) ;;
+	*) echo "twoemu: B live set lacks q$n" >&2; exit 1;;
+	esac
+done
+echo "twoemu: phase 6 outbox staged ($outcount records, cursor $cur0, B live: $live0|$live1)" \
+	> "$work/phase6-stage.log"
+
+"$base/root-a/emu" -r "$base/root-a" /dis/sh.dis -c \
+	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$authport \
+	 -k /store/testkey & sleep 10" > "$work/auth-a3.log" 2>&1 &
+apid=$!
+echo "$apid" > "$work/a.pid"
+n=0
+while [ "$n" -lt 50 ]; do
+	ss -ltn 2>/dev/null | grep -q ":$authport " && break
+	sleep 0.2
+	n=$((n + 1))
+done
+[ "$n" -lt 50 ] || { echo "twoemu: A did not restart" >&2; exit 1; }
+
+logf=$base/root-b/storeb/federation/fed/log
+log0=$(wc -l < "$logf" 2>/dev/null || echo 0)
+"$base/root-b/emu" -r "$base/root-b" /dis/sh.dis -c \
+	"/dis/caldev.dis -r /storeb -m /mnt/calb6 -f /links \
+	 -k /store-testkey & sleep 3; \
+	 echo 'sync fed' > /mnt/calb6/ctl; sleep 60" \
+	> "$work/b-up.log" 2>&1 &
+bpid=$!
+echo "$bpid" > "$work/b.pid"
+n=0
+while [ "$(wc -l < "$logf" 2>/dev/null || echo 0)" -le "$log0" ]; do
+	sleep 0.2
+	n=$((n + 1))
+	[ "$n" -gt 200 ] && break
+done
+killpid b
+[ -z "$(find "$outdir" -name '*.op' 2>/dev/null)" ] || {
+	echo "twoemu: outbox not drained" >&2
+	find "$outdir" -name '*.op' >&2
+	cat "$work/b-up.log" >&2
+	exit 1
+}
+[ "$authport" -gt 0 ] || exit 1
+for n in 0 1 2 3 4 5 6 7 8 9; do
+	find "$base/root-a/store/objects/cal/q$n" -name '*.ics' | grep -q . || {
+		echo "twoemu: replay missing q$n on A" >&2
+		exit 1
+	}
+	c=$(grep -c "^put cal q$n " "$base/root-a/store/index.log")
+	[ "$c" -eq 1 ] || {
+		echo "twoemu: q$n has $c puts on A (want one)" >&2
+		exit 1
+	}
+done
+# Same live UIDs, bodies and ETags on both sides.
+b_uid=$(cd "$base/root-b/storeb/objects/cal" && ls -d */ 2>/dev/null | tr -d / | sort | tr '\n' ' ')
+a_uid=$(cd "$base/root-a/store/objects/cal" && ls -d */ 2>/dev/null | tr -d / | sort | tr '\n' ' ')
+[ "$a_uid" = "$b_uid" ] || {
+	echo "twoemu: live UID sets differ: A [$a_uid] B [$b_uid]" >&2
+	exit 1
+}
+for u in $a_uid; do
+	a=$(livebody "$base/root-a/store" "$u")
+	b=$(livebody "$base/root-b/storeb" "$u")
+	[ "$a" = "$b" ] || {
+		echo "twoemu: body for $u differs after replay" >&2
+		exit 1
+	}
+	aet=$(grep "^put cal $u " "$base/root-a/store/index.log" | tail -1 | awk '{print $6}')
+	bet=$(grep "^put cal $u " "$base/root-b/storeb/index.log" | tail -1 | awk '{print $6}')
+	[ -n "$aet" ] && [ "$aet" = "$bet" ] || {
+		echo "twoemu: etag for $u differs after replay ($aet vs $bet)" >&2
+		exit 1
+	}
+done
+echo "twoemu: PASS phase 6 (A down, $outcount outbox records, cursor unchanged, replay once, both sides converged)"
