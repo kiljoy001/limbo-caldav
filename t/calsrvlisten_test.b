@@ -25,6 +25,22 @@ include "tls.m";
 	tls: TLS;
 	Conn: import tls;
 
+include "keyring.m";
+
+include "security.m";
+	login: Login;
+
+include "authsrv.m";
+	authsrv: Authsrv;
+	Reply: import authsrv;
+
+Keyfs: module {
+	init: fn(nil: ref Draw->Context, nil: list of string);
+};
+Authsrvcmd: module {
+	init: fn(nil: ref Draw->Context, nil: list of string);
+};
+
 CalsrvListenTest: module {
 	init: fn(ctxt: ref Draw->Context, args: list of string);
 };
@@ -99,32 +115,71 @@ event(uid, summary: string): array of byte
 		"END:VEVENT\r\nEND:VCALENDAR\r\n");
 }
 
-fakeauth(fio: ref Sys->FileIO)
+mkuser(id, pw: string): string
 {
-	req := "";
+	ud := sys->create("/mnt/keys/" + id, Sys->OREAD, 8r777|Sys->DMDIR);
+	if(ud == nil)
+		return "create user: " + sys->sprint("%r");
+	ud = nil;
+	secret := login->secret(id, array of byte pw);
+	fd := sys->open("/mnt/keys/" + id + "/secret", Sys->OWRITE);
+	if(fd == nil)
+		return "secret: " + sys->sprint("%r");
+	sys->write(fd, secret, len secret);
+	fd = nil;
+	fd = sys->open("/mnt/keys/" + id + "/expire", Sys->OWRITE);
+	if(fd == nil)
+		return "expire: " + sys->sprint("%r");
+	sys->write(fd, array of byte "never", 5);
+	fd = nil;
+	return nil;
+}
+
+resetfails()
+{
+	sys->create("/keydb", Sys->OREAD, 8r777|Sys->DMDIR);
+	sys->remove("/keydb/loginfail");
+	sys->remove("/keydb/loginfail.lock");
+}
+
+slurp(path: string): string
+{
+	fd := sys->open(path, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	b := array[512] of byte;
+	n := sys->read(fd, b, len b);
+	if(n <= 0)
+		return nil;
+	return string b[0:n];
+}
+
+# keyfs runs in its own process group; end it by the module name in
+# its #p status, not the test's KeyfsProbe.
+killkeyfs()
+{
+	fd := sys->open("#p", Sys->OREAD);
+	if(fd == nil)
+		return;
 	for(;;){
-		alt {
-		(nil, nil, nil, rc) := <-fio.read =>
-			if(rc == nil)
+		(n, dirs) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++){
+			st := slurp("#p/" + dirs[i].name + "/status");
+			if(st == nil)
 				continue;
-			reply := "deny\n";
-			(nf, lines) := sys->tokenize(req, "\n");
-			if(nf >= 1){
-				first := hd lines;
-				if(hasprefix(first, "version ")){
-					if(first[len "version ":] == "ann")
-						reply = "version 1\n";
-				}else if(nf >= 2 && first == "ann" &&
-					 hd tl lines == "secret")
-					reply = "ok 1\n";
+			(nf, f) := sys->tokenize(st, " \t");
+			last := "";
+			for(l := f; l != nil; l = tl l)
+				last = hd l;
+			if(last == "Keyfs"){
+				cfd := sys->open("#p/" + dirs[i].name + "/ctl",
+					Sys->OWRITE);
+				if(cfd != nil)
+					sys->fprint(cfd, "killgrp");
+				return;
 			}
-			rc <-= (array of byte reply, nil);
-			req = "";
-		(nil, data, nil, wc) := <-fio.write =>
-			if(wc == nil)
-				continue;
-			req += string data;
-			wc <-= (len data, nil);
 		}
 	}
 }
@@ -259,7 +314,10 @@ init(nil: ref Draw->Context, nil: list of string)
 	caldev = load Caldev Caldev->PATH;
 	calsrv = load Calsrv Calsrv->PATH;
 	tls = load TLS TLS->PATH;
-	if(testing == nil || caldev == nil || calsrv == nil || tls == nil)
+	login = load Login Login->PATH;
+	authsrv = load Authsrv Authsrv->PATH;
+	if(testing == nil || caldev == nil || calsrv == nil || tls == nil ||
+	   login == nil || authsrv == nil)
 		raise "fail:load";
 	if((te := tls->init()) != nil)
 		raise "fail:tls:" + te;
@@ -267,15 +325,36 @@ init(nil: ref Draw->Context, nil: list of string)
 	testing->own();
 	t := testing->newT("calsrv tls");
 
-	# authsrv: a file2chan userpasswd that knows ann/secret
-	adir := "/tmp/calsrv-tls-auth-" + epoch();
-	sys->create(adir, Sys->OREAD, 8r777|Sys->DMDIR);
-	sys->bind("#s", adir, Sys->MREPL);
-	fio := sys->file2chan(adir, "userpasswd");
-	t.assert(fio != nil, "file2chan: " + sys->sprint("%r"));
-	if(fio == nil)
-		raise "fail:file2chan";
-	spawn fakeauth(fio);
+	# a real keyfs, users created through its tree (as createuser(8)
+	# does), and the authsrv service over it
+	kdir := "/tmp/calsrv-keyfs-" + epoch();
+	sys->create(kdir, Sys->OREAD, 8r777|Sys->DMDIR);
+	master := kdir + "/master";
+	storekey := kdir + "/keys";
+	writefile(master, array of byte "testmaster");
+	kfd := sys->create(storekey, Sys->OREAD, 8r600);
+	kfd = nil;
+	kmod := load Keyfs "/dis/auth/keyfs.dis";
+	t.assert(kmod != nil, "load keyfs");
+	if(kmod == nil)
+		raise "fail:keyfs";
+	spawn kmod->init(nil, "keyfs" :: "-m" :: "/mnt/keys" ::
+		"-n" :: master :: storekey :: nil);
+	sys->sleep(1000);
+	me := mkuser("ann", "secret");
+	t.assert(me == nil, "ann user: " + me);
+	me = mkuser("bob", "secret");
+	t.assert(me == nil, "bob user: " + me);
+	acmd := load Authsrvcmd "/dis/auth/authsrv.dis";
+	t.assert(acmd != nil, "load authsrv command");
+	if(acmd == nil){
+		killkeyfs();
+		raise "fail:authsrvcmd";
+	}
+	spawn acmd->init(nil, "authsrv" :: "-m" :: "/mnt/authsrv" ::
+		"-k" :: "/mnt/keys" :: nil);
+	sys->sleep(500);
+	resetfails();
 
 	root := "/tmp/calsrv-tls-store-" + epoch();
 	sys->create(root, Sys->OREAD, 8r777|Sys->DMDIR);
@@ -283,8 +362,10 @@ init(nil: ref Draw->Context, nil: list of string)
 	e: string;
 	(st, e) = caldev->initstore(root);
 	t.assert(st != nil, "store: " + e);
-	if(st == nil)
+	if(st == nil){
+		killkeyfs();
 		raise "fail:store";
+	}
 	se: ref Entry;
 	(se, e) = caldev->write(st, "cal", "a", event("a", "Seed"));
 	t.assert(e == nil, "seed: " + e);
@@ -306,7 +387,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		"listen tcp!127.0.0.1!0\n" +
 		"cert tls/cert.pem\n" +
 		"key tls/key.pem\n" +
-		"authsrv " + adir + "\n" +
+		"authsrv /mnt/authsrv\n" +
 		"alpn http/1.1\n" +
 		"handshake 2\n";
 	writefile(cfgpath, array of byte cfgtxt);
@@ -314,13 +395,16 @@ init(nil: ref Draw->Context, nil: list of string)
 	capath := "/lib/certs/limbo-test-ca.der";
 	ca := readfile(capath);
 	t.assert(ca != nil, "test CA installed");
-	if(ca == nil)
+	if(ca == nil){
+		killkeyfs();
 		raise "fail:no test CA";
+	}
 
 	laddr: string;
 	(cfg, ce) := calsrv->config(cfgpath);
 	t.assert(cfg != nil && ce == nil, "config: " + ce);
 	if(cfg == nil){
+		killkeyfs();
 		calsrv->stoptls();
 		testing->reap();
 		finish(t);
@@ -328,8 +412,10 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 	(e, laddr) = calsrv->servetlsconfig(cfg);
 	t.assert(e == nil && laddr != nil, "servetlsconfig: " + e);
-	if(e != nil || laddr == nil)
+	if(e != nil || laddr == nil){
+		killkeyfs();
 		raise "fail:servetls";
+	}
 
 	# good chain verifies and authenticates
 	(gc, ge) := tlsdial(laddr, "limbo-test-leaf");
@@ -406,6 +492,33 @@ init(nil: ref Draw->Context, nil: list of string)
 		sc.close();
 	}
 
+	# wrong password over TLS is 401, and a locked account stays 401
+	(wrongc, wronge) := tlsdial(laddr, "limbo-test-leaf");
+	t.assert(wrongc != nil, "wrong-password handshake: " + wronge);
+	if(wrongc != nil){
+		wr := reqconn(wrongc, "GET /calendars/ann/cal/a.ics HTTP/1.1\r\n" +
+			"Host: x\r\nAuthorization: Basic YW5uOndyb25n\r\n" +
+			"Connection: close\r\n\r\n");
+		t.assert(strstr(wr, "HTTP/1.1 401 Unauthorized\r\n") == 0,
+			"wrong password 401");
+		wrongc.close();
+	}
+	r: Reply;
+	for(li := 0; li < 10; li++)
+		r = authsrv->userpasswd("bob", array of byte "wrong");
+	r = authsrv->userpasswd("bob", array of byte "wrong");
+	t.asserteq(r.status, Authsrv->Throttled, "bob locked");
+	(lockc, locke) := tlsdial(laddr, "limbo-test-leaf");
+	t.assert(lockc != nil, "locked handshake: " + locke);
+	if(lockc != nil){
+		lr := reqconn(lockc, "GET /calendars/ann/cal/a.ics HTTP/1.1\r\n" +
+			"Host: x\r\nAuthorization: Basic Ym9iOnNlY3JldA==\r\n" +
+			"Connection: close\r\n\r\n");
+		t.assert(strstr(lr, "HTTP/1.1 401 Unauthorized\r\n") == 0,
+			"locked account 401");
+		lockc.close();
+	}
+
 	# plain HTTP on the TLS port gets no HTTP response
 	pr := plainhttp(laddr);
 	t.assert(strstr(pr, "HTTP/1.1") < 0, "plain HTTP not served");
@@ -469,7 +582,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		"listen tcp!127.0.0.1!0\n" +
 		"cert tls/cert.pem\n" +
 		"key tls/key.pem\n" +
-		"authsrv " + adir + "\n" +
+		"authsrv /mnt/authsrv\n" +
 		"alpn http/1.1\n" +
 		"handshake 1\n";
 	writefile(wcfgpath, array of byte wcfgtxt);
@@ -504,6 +617,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	}
 
 	calsrv->stoptls();
+	killkeyfs();
 	testing->reap();
 	finish(t);
 }

@@ -834,14 +834,18 @@ A relative cert or key is under `root`; unknown keys, a line without a
 value and an empty required value are errors.  `servetls` announces and
 returns the local address for tests; `stoptls` hangs up the listeners
 it started.  The existing method tests stay socket-free.
-`t/calsrvlisten_test.b` opens loopback only inside the test.  It writes
-a config file, starts through `Calsrv.config`/`servetlsconfig`, and
-sends a full CalDAV sequence on one CA-verified TLS connection:
-PROPFIND Depth 0 and 1, REPORT calendar-query, PUT create with
-`If-None-Match: *`, PUT replace with `If-Match`, GET, DELETE with
-`If-Match` and a final 404.  Only the first request carries Basic; the
-rest are served as the session user.  The same test covers a removed
-CA, plain HTTP on the TLS port, the handshake watchdog and the reload.
+`t/calsrvlisten_test.b` opens loopback only inside the test.  It starts
+a real `keyfs` (test master key, empty store), creates `ann` and `bob`
+through its tree as `createuser` does, and starts the `authsrv` service
+over `/mnt/keys`.  It writes a config file, starts through
+`Calsrv.config`/`servetlsconfig`, and sends a full CalDAV sequence on
+one CA-verified TLS connection: PROPFIND Depth 0 and 1, REPORT
+calendar-query, PUT create with `If-None-Match: *`, PUT replace with
+`If-Match`, GET, DELETE with `If-Match` and a final 404.  Only the
+first request carries Basic; the rest are served as the session user.
+The same test covers a wrong password (401), ten failures locking
+`bob` (the next check is throttled and HTTP is 401), a removed CA,
+plain HTTP on the TLS port, the handshake watchdog and the reload.
 `t/httpd_test.b` covers the accept path with a non-verifying client
 (test only).
 
@@ -2323,17 +2327,21 @@ same test checks `/.well-known/caldav` 302, `PROPFIND /` principal,
 first ann request is 200, the next with no `Authorization` is still
 200, a bob header is 401 and the request after it is 200 as ann.
 
-`t/calsrvlisten_test.b` is the entry point over loopback: a file2chan
-authsrv, a store with one calendar and an ann ACL, and
-`Calsrv.servetls` with a port-0 announce.  A client that verifies against
-the test CA in `/lib/certs` gets a 200 and the event; removing the CA
-makes the next handshake fail with a certificate error, and putting it
-back makes it work; plain HTTP on the port gets no HTTP response and is
-cut at the handshake deadline; a silent client is closed by a
-one-second watchdog.  For `ctl tls reload` the test opens a connection
-on the first pair, replaces the pair with a second leaf from the same
-CA and bumps `tlsgen`: a new connection verifies the second CN, the old
-CN no longer matches, and the first connection still answers a request.
+`t/calsrvlisten_test.b` is the entry point over loopback: a real
+`keyfs` with a test master key, `ann` and `bob` created through its
+tree (as `createuser` does), and the `authsrv` service over
+`/mnt/keys`; a store with one calendar and an ann ACL; and
+`Calsrv.servetls` with a port-0 announce.  A client that verifies
+against the test CA in `/lib/certs` runs the full CalDAV sequence; the
+wrong password is 401, ten failures lock `bob` and the next check is
+throttled (HTTP 401); removing the CA makes the next handshake fail
+with a certificate error, and putting it back makes it work; plain
+HTTP on the port gets no HTTP response and is cut at the handshake
+deadline; a silent client is closed by a one-second watchdog.  For
+`ctl tls reload` the test opens a connection on the first pair,
+replaces the pair with a second leaf from the same CA and bumps
+`tlsgen`: a new connection verifies the second CN, the old CN no longer
+matches, and the first connection still answers a request.
 
 `t/authhttp_test.b` binds `#s` over a temporary directory, serves a
 file2chan `userpasswd` (`user\npassword\n` -> `ok <version>`, and
