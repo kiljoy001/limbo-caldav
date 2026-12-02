@@ -347,10 +347,9 @@ done
 }
 cp "$base/root-a/store/testkey" "$base/root-b/store-testkey"
 printf 'test cal rw\n' > "$base/root-a/store/acl"
-printf 'key /store/testkey\n' >> "$base/root-a/store/config"
 "$base/root-a/emu" -r "$base/root-a" /dis/sh.dis -c \
-	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$authport & \
-	 sleep 10" > "$work/auth-a.log" 2>&1 &
+	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$authport \
+	 -k /store/testkey & sleep 10" > "$work/auth-a.log" 2>&1 &
 apid=$!
 echo "$apid" > "$work/a.pid"
 n=0
