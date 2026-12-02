@@ -102,6 +102,35 @@ init(nil: ref Draw->Context, args: list of string)
 			}
 			fd = nil;
 		}
+	"etag" =>
+		if(listlen(args) < 4)
+			raise "fail:usage";
+		uid := hd tl tl tl args;
+		fd := sys->open(mnt + "/calendars/local/" + coll + "/" +
+			uid + ".etag", Sys->OREAD);
+		if(fd == nil)
+			err = "etag: " + sys->sprint("%r");
+		else{
+			buf := array[256] of byte;
+			n := sys->read(fd, buf, len buf);
+			fd = nil;
+			if(n <= 0)
+				err = "etag read: " + sys->sprint("%r");
+			else
+				sys->print("%s", string buf[0:n]);
+		}
+	"lock" =>
+		if(listlen(args) < 4)
+			raise "fail:usage";
+		uid := hd tl tl tl args;
+		fd := sys->create(mnt + "/calendars/local/" + coll + "/" +
+			uid + ".lock", Sys->OWRITE|Sys->OEXCL, 8r666);
+		if(fd == nil)
+			err = "lock: " + sys->sprint("%r");
+		else{
+			fd = nil;
+			sys->print("lock ok\n");
+		}
 	* =>
 		err = "unknown action " + action;
 	}

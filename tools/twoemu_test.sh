@@ -72,11 +72,15 @@ trap cleanup EXIT INT TERM
 # A: export on loopback, then write its local object through the mount.
 "$base/root-a/emu" -r "$base/root-a" /dis/sh.dis -c \
 	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$port -A & \
-	 sleep 3; cp /tmp/a.ics /mnt/cal/calendars/local/cal/a.ics; sleep 20" \
+	 sleep 3; cp /tmp/a.ics /mnt/cal/calendars/local/cal/a.ics; \
+	 sleep 8; ls /mnt/cal/calendars/local/cal > /tmp/a-list; \
+	 cat /mnt/cal/calendars/local/cal/a.etag > /tmp/a-etag; \
+	 cat /mnt/cal/calendars/local/cal/b.etag > /tmp/b-etag; \
+	 cat /mnt/cal/calendars/local/cal/b.ics > /tmp/a-read-b; sleep 2" \
 	> "$work/a.log" 2>&1 &
 apid=$!
 
-sleep 4
+sleep 8
 
 "$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis read \
 	"tcp!127.0.0.1!$port" /mnt/caldev cal a > "$work/read-a.log" 2>&1
@@ -101,10 +105,49 @@ grep -q 'a.ics' "$work/list-b.log" && grep -q 'b.ics' "$work/list-b.log" || {
 	exit 1
 }
 
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis etag \
+	"tcp!127.0.0.1!$port" /mnt/caldev cal a > "$work/etag-b-a.log" 2>&1
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis etag \
+	"tcp!127.0.0.1!$port" /mnt/caldev cal b > "$work/etag-b-b.log" 2>&1
+
+# Let A's shell finish its post-write reads.
+sleep 9
+grep -q 'a.ics' "$base/root-a/tmp/a-list" &&
+	grep -q 'b.ics' "$base/root-a/tmp/a-list" || {
+	echo "twoemu: A's local listing is missing an object" >&2
+	cat "$base/root-a/tmp/a-list" >&2
+	exit 1
+}
+grep -q 'From B' "$base/root-a/tmp/a-read-b" || {
+	echo "twoemu: A could not read B's object" >&2
+	cat "$base/root-a/tmp/a-read-b" >&2
+	exit 1
+}
+head -1 "$base/root-a/tmp/a-etag" > "$work/a-etag.one"
+grep '^"' "$work/etag-b-a.log" | head -1 > "$work/b-etag-a.one"
+head -1 "$base/root-a/tmp/b-etag" > "$work/a-etag-b.one"
+grep '^"' "$work/etag-b-b.log" | head -1 > "$work/b-etag-b.one"
+cmp -s "$work/a-etag.one" "$work/b-etag-a.one" || {
+	echo "twoemu: a.etag differs after reload" >&2
+	cat "$work/a-etag.one" "$work/b-etag-a.one" >&2
+	exit 1
+}
+cmp -s "$work/a-etag-b.one" "$work/b-etag-b.one" || {
+	echo "twoemu: b.etag differs after reload" >&2
+	cat "$work/a-etag-b.one" "$work/b-etag-b.one" >&2
+	exit 1
+}
+aseq=$(grep '^put cal a ' "$base/root-a/store/index.log" | tail -1 | awk '{print $4}')
+bseq=$(grep '^put cal b ' "$base/root-a/store/index.log" | tail -1 | awk '{print $4}')
+if [ -z "$aseq" ] || [ -z "$bseq" ] || [ "$bseq" -le "$aseq" ]; then
+	echo "twoemu: seq did not increase ($aseq, $bseq)" >&2
+	exit 1
+fi
+
 # A must see B's object on disk as well.
 if ! find "$base/root-a/store/objects/cal/b" -name '*.ics' | grep -q .; then
 	echo "twoemu: A's store has no B object" >&2
 	exit 1
 fi
 
-echo "twoemu: PASS (A read/write, B mount/read/write/list)"
+echo "twoemu: PASS phase 1 (both sides read/write, seq $aseq < $bseq, etags match)"
