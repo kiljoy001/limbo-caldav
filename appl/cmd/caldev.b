@@ -277,7 +277,7 @@ rebuild()
 
 usage()
 {
-	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-f links] [-T YYYY-MM-DD] [-l addr [-A]]\n");
+	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-f links] [-T YYYY-MM-DD] [-l addr [-A]] [-k keyfile]\n");
 	raise "fail:usage";
 }
 
@@ -297,7 +297,7 @@ init(nil: ref Draw->Context, args: list of string)
 	today := "";
 	linksfile := "";
 	arg->init(args);
-	arg->setusage("caldev [-D] [-r root] [-m mount] [-f links] [-T date] [-l addr [-A]]");
+	arg->setusage("caldev [-D] [-r root] [-m mount] [-f links] [-T date] [-l addr [-A]] [-k keyfile]");
 	while((o := arg->opt()) != 0)
 		case o {
 		'D' => styxservers->traceset(1);
@@ -307,6 +307,7 @@ init(nil: ref Draw->Context, args: list of string)
 		'T' => today = arg->earg();
 		'l' => cmdlisten = arg->earg();
 		'A' => authoff = 1;
+		'k' => keypath = arg->earg();
 		* => usage();
 		}
 	arg = nil;

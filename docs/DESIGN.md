@@ -2398,39 +2398,34 @@ offline/core half runs and the network tests skip with a reason.
 
 Two roots are built from `.ref/infernode-bin`: `build/root-a` (the
 server) and `build/root-b` (the client), so neither binds the host
-root.  All traffic is loopback.
+root.  All traffic is loopback.  `tools/twoemu_test.sh` implements
+phases 1-4 below with a per-run free port, pidfile-scoped cleanup and a
+listener-ready wait:
 
-- **No-auth smoke:** implemented in `tools/twoemu_test.sh`: A runs
-  `caldev -l tcp!127.0.0.1!<port> -A`; B mounts with `caldev9p`
-  (`auth=0`) at `/mnt/caldev`, reads A's object, writes its own and
-  lists both; A's store shows B's object.  The remaining bullets below
-  are the next phases and are not in that harness yet.
-- **With auth:** A runs `caldev -l ... -k /keys/caldev` (a key
-  provisioned through the host auth/keyfs and made by
-  `createsignerkey`); B loads the client key with `Auth->key` and
-  mounts with `Auth->client`.  A wrong key fails the mount; a
-  client-supplied `Tattach.uname` cannot impersonate another user;
-  the authenticated id is what the store sees.
-- **HTTP password client:** A's `calsrv` accepts Basic over TLS,
-  checked by authsrv/keyfs; the right password works, a wrong one is
-  401, and the same request over plain HTTP is refused.
+- **No-auth smoke:** A runs `caldev -l tcp!127.0.0.1!<port> -A`; B
+  mounts with `caldev9p` (`auth=0`) at `/mnt/caldev`, reads A's object,
+  writes its own and lists both; A's store shows B's object.
 - **Writes from both sides:** A writes object X locally; B writes
   object Y through the mount; both appear in A's and B's views, with
   increasing `seq` and matching ETags after reload.
-- **Concurrent edit:** A and B both read `<uid>.etag`, both try
-  `<uid>.lock`; one wins, the loser re-reads the ETag, sees the
-  mismatch, and records a conflict with both bodies under
-  `federation/conflict/`.  The store has one live object, no lost
-  update, and the log shows one `put` per commit.
-- **Federation over 9P:** B runs `calsync -9p` to import a remote
-  collection and then a two-way collection; remote down leaves the
-  outbox and the tree unchanged; reconnect replays.
-- **HTTP and 9P together:** A's `calsrv` serves a PUT while B's 9P
-  mount writes; the store lock serializes, both commits appear in the
-  log, and the sync token reaches both.
-- **Limits:** pre-auth connection cap, auth timeout, wrong-key rate
-  limit; the listener logs and hangs up, without taking down the
-  store.
+- **Concurrent edit:** B holds `<uid>.lock` from a live 9P mount and
+  writes the new version; A lists the directory (the lock is visible),
+  its OEXCL create fails, it re-reads the ETag and saves both bodies
+  under `federation/conflict/`.  The store has one live object, one
+  lock and one `put` per commit.
+- **HTTP and 9P together:** A's `calsrv` PUT (`Calsrv.put`, same store
+  path) runs while B's 9P mount writes; the store lock serializes,
+  both commits appear in the log, and a `sync-collection` token taken
+  before both reaches both changes.
+- **With auth:** `createsignerkey` makes a signer in A's scratch store;
+  A exports with `caldev -l ... -k /store/testkey` (no `-A`) and an ACL
+  granting only the key owner `test`.  B mounts with `caldev9p`
+  `auth=1` and reads/writes; success with that ACL shows the store is
+  using the authenticated id, not the attaching uname.  A different
+  signer key fails the mount, and `auth=1` without a key is refused.
+- **Still queued:** federation over 9P (`calsync -9p` import/two-way,
+  outbox replay) and the pre-auth connection cap / auth timeout /
+  wrong-key rate limit.
 
 ---
 
