@@ -2225,6 +2225,20 @@ reason.  Radicale's limits are a reference for sane bounds
 (`.ref/radicale/DOCUMENTATION.md:905-945,2416-2440,2965-2975`);
 they are not copied as requirements.
 
+Implemented as `tools/oracle_test.sh`: it builds and starts the plain
+`Calsrv.Front` holder (`tools/oracle_server.b`) in `emu`, starts
+Radicale from `.ref/radicale` with the `.venv` python and a temporary
+htpasswd/store, pre-creates `/ann/cal/` in Radicale, and runs
+`tools/oracle_diff.py`; the script writes `t/oracle-diffs.md` and stops
+both.  All traffic is 127.0.0.1.  The first run found two real calsrv
+bugs, both fixed with a failing Limbo test first: `calendar-multiget`
+was 403 (now `multigetop`), and PROPFIND/REPORT hrefs used
+`/calendars/local/...` (now `Front.rewritehrefs`, which rewrites only
+`D:href` text).  The remaining differences are the documented choices:
+fixed PROPFIND property set, DAV class 1 only, opaque sync token,
+302 well-known, 204 DELETE, and per-change rather than coalesced sync
+reports; `t/oracle-diffs.md` records each one.
+
 ### 13.7 Real-client smoke (later)
 
 DAVx5 (Android), Thunderbird, iOS/macOS Calendar against `calsrv` on
@@ -2292,7 +2306,8 @@ credentials and checks `ctl sync` resolves it.
 with `If-None-Match: *`, GET with ETag, replace with `If-Match`, stale
 and wildcard conditions, UID/file mismatch (409), bad paths, stale
 delete and a final 404; OPTIONS, MKCALENDAR (201 then 405), PROPFIND
-Depth 0/1 with an ETag, calendar-query with calendar-data, sync tokens
+Depth 0/1 with an ETag, calendar-query with calendar-data,
+calendar-multiget with a present and a missing href, sync tokens
 for an add and a delete, and collection DELETE removing the
 collection.
 
