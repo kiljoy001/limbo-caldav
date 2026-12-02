@@ -399,3 +399,51 @@ grep -q 'auth mount failed' "$work/auth-wrong.log" || {
 	exit 1
 }
 echo "twoemu: PASS phase 4 (authenticated id test, auth read/write, wrong key refused)"
+
+# Phase 5: B imports A's collection through a caldev 9p link, both sides
+# edit, and the link syncs via ctl sync.
+mkdir -p "$base/root-b/storeb/collections"
+cp -a "$base/root-a/store/collections/cal" "$base/root-b/storeb/collections/"
+printf 'fed cal 9p!tcp!127.0.0.1!%s\n' "$authport" > "$base/root-b/links"
+"$base/root-b/emu" -r "$base/root-b" /dis/sh.dis -c \
+	"/dis/caldev.dis -r /storeb -m /mnt/calb -f /links \
+	 -k /store-testkey & sleep 3; \
+	 echo 'sync fed' > /mnt/calb/ctl; sleep 8; \
+	 echo 'sync fed' > /mnt/calb/ctl; sleep 20" \
+	> "$work/b-feded.log" 2>&1 &
+bpid=$!
+echo "$bpid" > "$work/b.pid"
+
+sleep 6
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_auth.dis write \
+	"tcp!127.0.0.1!$authport" /mnt/authf /store-testkey f \
+	> "$work/fed-a-f.log" 2>&1
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_auth.dis write \
+	"tcp!127.0.0.1!$authport" /mnt/authc /store-testkey c \
+	> "$work/fed-a-c.log" 2>&1
+"$base/root-b/emu" -r "$base/root-b" /dis/storeput.dis -r /storeb \
+	-u g -s 'From B g' > "$work/fed-b-g.log" 2>&1
+"$base/root-b/emu" -r "$base/root-b" /dis/storeput.dis -r /storeb \
+	-u c -s 'From B c' -e > "$work/fed-b-c.log" 2>&1
+
+sleep 10
+# A must have B's g; B must have A's f; the c conflict keeps A's c.
+for u in f g; do
+	for r in a b; do
+		root=$base/root-$r/store
+		[ "$r" = b ] && root=$base/root-b/storeb
+		find "$root/objects/cal/$u" -name '*.ics' | grep -q . || {
+			echo "twoemu: federation missing $u on $r" >&2
+			exit 1
+		}
+	done
+done
+grep -q 'From auth B' "$base/root-b/storeb/objects/cal/c/"*.ics || {
+	echo "twoemu: B did not take A c" >&2
+	exit 1
+}
+[ -n "$(find "$base/root-b/storeb/federation/conflict/fed" -name '*.ics' 2>/dev/null)" ] || {
+	echo "twoemu: no B conflict for c" >&2
+	exit 1
+}
+echo "twoemu: PASS phase 5 (9p link import, both-side edits converge, c conflict kept)"

@@ -32,6 +32,7 @@ init(nil: ref Draw->Context, args: list of string)
 	root := "/store";
 	uid := "c";
 	summary := "From HTTP";
+	edit := 0;
 	arg = load Arg Arg->PATH;
 	arg->init(args);
 	while((o := arg->opt()) != 0)
@@ -39,6 +40,7 @@ init(nil: ref Draw->Context, args: list of string)
 		'r' => root = arg->arg();
 		'u' => uid = arg->arg();
 		's' => summary = arg->arg();
+		'e' => edit = 1;
 		* => ;
 		}
 	s: ref Server;
@@ -46,8 +48,11 @@ init(nil: ref Draw->Context, args: list of string)
 	(s, e) = calsrv->open(root, "http://127.0.0.1:5232");
 	if(s == nil)
 		raise "fail:open:" + e;
+	cond := "*";
+	if(edit)
+		cond = "";
 	r := s.put("local", "/calendars/local/cal/" + uid + ".ics",
-		event(uid, summary), "", "*");
+		event(uid, summary), "", cond);
 	sys->print("storeput %d\n", r.status);
 	if(r.status != 201 && r.status != 204)
 		raise "fail:put";
