@@ -37,6 +37,8 @@ $limbo $mods -o "$repo/build/root/dis/storeput.dis" \
 	"$repo/tools/storeput.b"
 $limbo $mods -o "$repo/build/root/dis/syncshow.dis" \
 	"$repo/tools/syncshow.b"
+$limbo $mods -o "$repo/build/root/dis/c9p_auth.dis" \
+	"$repo/tools/c9p_auth.b"
 
 for r in a b; do
 	cp -a "$repo/.ref/infernode-bin" "$base/root-$r"
@@ -48,6 +50,7 @@ for r in a b; do
 	cp "$repo/build/root/dis/lockwrite.dis" "$base/root-$r/dis/lockwrite.dis"
 	cp "$repo/build/root/dis/storeput.dis" "$base/root-$r/dis/storeput.dis"
 	cp "$repo/build/root/dis/syncshow.dis" "$base/root-$r/dis/syncshow.dis"
+	cp "$repo/build/root/dis/c9p_auth.dis" "$base/root-$r/dis/c9p_auth.dis"
 	cp -a "$repo/build/root/module/." "$base/root-$r/module/"
 	cp "$repo/build/root/lib/tzdata" "$base/root-$r/lib/tzdata"
 	mkdir -p "$base/root-$r/store"
@@ -322,3 +325,78 @@ grep -q 'c.ics' "$work/sync1.log" && grep -q 'd.ics' "$work/sync1.log" || {
 	exit 1
 }
 echo "twoemu: PASS phase 3 (HTTP+9P commits, sync reaches c and d)"
+
+# Phase 4: authenticated export.  Create a signer key in A's scratch
+# root, grant its owner "test" on the collection, export without -A, and
+# mount from B with caldev9p auth=1.
+killpid a
+authport=
+for p in $(seq 46201 46400); do
+	if ! ss -tan 2>/dev/null | grep -q ":$p "; then
+		authport=$p
+		break
+	fi
+done
+[ -n "$authport" ] || { echo "twoemu: no free auth port" >&2; exit 1; }
+"$base/root-a/emu" -r "$base/root-a" /dis/auth/createsignerkey.dis \
+	-f /store/testkey test > "$work/key.log" 2>&1
+[ -f "$base/root-a/store/testkey" ] || {
+	echo "twoemu: signer key was not made" >&2
+	cat "$work/key.log" >&2
+	exit 1
+}
+cp "$base/root-a/store/testkey" "$base/root-b/store-testkey"
+printf 'test cal rw\n' > "$base/root-a/store/acl"
+printf 'key /store/testkey\n' >> "$base/root-a/store/config"
+"$base/root-a/emu" -r "$base/root-a" /dis/sh.dis -c \
+	"/dis/caldev.dis -r /store -l tcp!127.0.0.1!$authport & \
+	 sleep 10" > "$work/auth-a.log" 2>&1 &
+apid=$!
+echo "$apid" > "$work/a.pid"
+n=0
+while [ "$n" -lt 50 ]; do
+	ss -ltn 2>/dev/null | grep -q ":$authport " && break
+	sleep 0.2
+	n=$((n + 1))
+done
+if ! ss -ltn 2>/dev/null | grep -q ":$authport "; then
+	echo "twoemu: auth listener did not come up" >&2
+	cat "$work/auth-a.log" >&2
+	exit 1
+fi
+sleep 2
+
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_auth.dis read \
+	"tcp!127.0.0.1!$authport" /mnt/authcal /store-testkey a \
+	> "$work/auth-read.log" 2>&1
+grep -q 'UID:a' "$work/auth-read.log" || {
+	echo "twoemu: authenticated read failed" >&2
+	cat "$work/auth-read.log" >&2
+	exit 1
+}
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_auth.dis write \
+	"tcp!127.0.0.1!$authport" /mnt/authcal /store-testkey e \
+	> "$work/auth-write.log" 2>&1
+grep -q 'auth write ok' "$work/auth-write.log" || {
+	echo "twoemu: authenticated write failed" >&2
+	cat "$work/auth-write.log" >&2
+	exit 1
+}
+[ -f "$base/root-a/store/objects/cal/e" ] ||
+	find "$base/root-a/store/objects/cal/e" -name '*.ics' | grep -q . || {
+	echo "twoemu: authenticated write not in A's store" >&2
+	exit 1
+}
+
+# A different signer key must fail the mount.
+"$base/root-b/emu" -r "$base/root-b" /dis/auth/createsignerkey.dis \
+	-f /store-wrongkey wrong > "$work/wrongkey.log" 2>&1
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_auth.dis read \
+	"tcp!127.0.0.1!$authport" /mnt/wrongcal /store-wrongkey a \
+	> "$work/auth-wrong.log" 2>&1
+grep -q 'auth mount failed' "$work/auth-wrong.log" || {
+	echo "twoemu: wrong key did not fail the mount" >&2
+	cat "$work/auth-wrong.log" >&2
+	exit 1
+}
+echo "twoemu: PASS phase 4 (authenticated id test, auth read/write, wrong key refused)"
