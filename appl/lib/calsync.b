@@ -160,6 +160,8 @@ Remote.sync(r: self ref Remote, token: string):
 {
 	if(r.kind == 0)
 		return r.client.sync(token);
+	if(r.kind == 2)
+		return (r.changes, "stub", nil);
 	(ents, err) := nineplist(r.mnt);
 	if(err != nil)
 		return (nil, "", "offline: " + err);
@@ -190,6 +192,13 @@ Remote.multiget(r: self ref Remote, hrefs: array of string):
 {
 	if(r.kind == 0)
 		return r.client.multiget(hrefs);
+	if(r.kind == 2){
+		if(r.failmultiget > 0){
+			r.failmultiget--;
+			return (nil, "offline: injected");
+		}
+		return (r.items, nil);
+	}
 	out: array of ref Caldav->Item;
 	for(i := 0; i < len hrefs; i++){
 		(it, e) := r.get(hrefs[i]);
@@ -203,6 +212,12 @@ Remote.get(r: self ref Remote, href: string): (ref Caldav->Item, string)
 {
 	if(r.kind == 0)
 		return r.client.get(href);
+	if(r.kind == 2){
+		for(i := 0; i < len r.items; i++)
+			if(r.items[i] != nil && r.items[i].href == href)
+				return (r.items[i], nil);
+		return (nil, "storage: 404");
+	}
 	uid := uidof(href);
 	base := r.mnt;
 	if(!hassuffix(base, "/"))
@@ -221,6 +236,14 @@ Remote.put(r: self ref Remote, href: string, data: array of byte,
 {
 	if(r.kind == 0)
 		return r.client.put(href, data, ifmatch);
+	if(r.kind == 2){
+		r.puts++;
+		if(r.failput > 0){
+			r.failput--;
+			return ("", "offline: injected");
+		}
+		return ("stub-etag", nil);
+	}
 	uid := uidof(href);
 	base := r.mnt;
 	if(!hassuffix(base, "/"))
@@ -261,6 +284,8 @@ Remote.delete(r: self ref Remote, href, ifmatch: string): string
 {
 	if(r.kind == 0)
 		return r.client.delete(href, ifmatch);
+	if(r.kind == 2)
+		return nil;
 	uid := uidof(href);
 	base := r.mnt;
 	if(!hassuffix(base, "/"))
@@ -428,6 +453,142 @@ saveloser(s: ref Sync, uid: string, data: array of byte, tag: big): string
 	return writewhole(name, data);
 }
 
+outboxdir(s: ref Sync): string
+{
+	dir := s.store.st.root + "/federation/outbox/" + s.name;
+	ensuredir(s.store.st.root + "/federation");
+	ensuredir(s.store.st.root + "/federation/outbox");
+	ensuredir(dir);
+	return dir;
+}
+
+# A record is a header line "put|delete <encuid> <ifmatch>" and, for
+# put, the body after the newline.
+saveoutbox(s: ref Sync, uid, op, ifmatch: string, body: array of byte,
+	   tag: int): string
+{
+	dir := outboxdir(s);
+	head := op + " " + caldev->encuid(uid) + " " + ifmatch + "\n";
+	a := array[len head + len body] of byte;
+	a[0:] = array of byte head;
+	a[len head:] = body;
+	name := dir + "/" + nowstr() + "-" + string tag + "-" +
+		caldev->encuid(uid) + ".op";
+	return writewhole(name, a);
+}
+
+readoutbox(path: string): (string, string, string, array of byte, string)
+{
+	(data, err) := readwhole(path);
+	if(err != nil)
+		return ("", "", "", nil, err);
+	s := string data;
+	i := strstr(s, "\n");
+	if(i < 0)
+		return ("", "", "", nil, "parse: outbox header");
+	f := fields(s[0:i]);
+	if(len f < 3)
+		return ("", "", "", nil, "parse: outbox header");
+	return (f[0], caldev->decuid(f[1]), f[2], data[i+1:], nil);
+}
+
+outboxlist(dir: string): array of string
+{
+	fd := sys->open(dir, Sys->OREAD);
+	if(fd == nil)
+		return nil;
+	a: array of string;
+	for(;;){
+		(n, dirs) := sys->dirread(fd);
+		if(n <= 0)
+			break;
+		for(i := 0; i < n; i++){
+			name := dirs[i].name;
+			# insertion sort by name
+			j := len a;
+			nb := array[len a + 1] of string;
+			nb[0:] = a;
+			for(; j > 0 && nb[j-1] > name; j--)
+				nb[j] = nb[j-1];
+			nb[j] = name;
+			a = nb;
+		}
+	}
+	fd = nil;
+	return a;
+}
+
+replay(s: ref Sync, r: ref Result, head0: big): string
+{
+	dir := outboxdir(s);
+	names := outboxlist(dir);
+	for(i := 0; i < len names; i++){
+		path := dir + "/" + names[i];
+		(op, uid, ifmatch, body, e) := readoutbox(path);
+		if(e != nil)
+			return e;
+		if(op == "put"){
+			(etag, perr) := s.remote.put(hrefof(s, uid), body, ifmatch);
+			if(perr == nil){
+				setbase(s, uid, etag);
+				r.pushed++;
+				sys->remove(path);
+				continue;
+			}
+			if(caldav->errclass(perr) != caldav->Econflict)
+				return perr;
+			saveloser(s, uid, body, head0);
+			(it, gerr) := s.remote.get(hrefof(s, uid));
+			if(gerr == nil && it != nil){
+				werr: string;
+				ne: ref Entry;
+				(ne, werr) = caldev->write(s.store, s.coll, uid, it.data);
+				if(ne == nil)
+					return "storage: write";
+				if(werr != nil)
+					return werr;
+				setbase(s, uid, it.etag);
+			}else if(caldav->errclass(gerr) == caldav->Estorage)
+				dropbase(s, uid);
+			else
+				return gerr;
+			r.conflicts++;
+			sys->remove(path);
+			continue;
+		}
+		if(op == "delete"){
+			derr := s.remote.delete(hrefof(s, uid), ifmatch);
+			if(derr == nil){
+				dropbase(s, uid);
+				r.deleted++;
+				sys->remove(path);
+				continue;
+			}
+			if(caldav->errclass(derr) != caldav->Econflict)
+				return derr;
+			(it, gerr) := s.remote.get(hrefof(s, uid));
+			if(gerr == nil && it != nil){
+				werr: string;
+				ne: ref Entry;
+				(ne, werr) = caldev->write(s.store, s.coll, uid, it.data);
+				if(ne == nil)
+					return "storage: write";
+				if(werr != nil)
+					return werr;
+				setbase(s, uid, it.etag);
+			}else if(caldav->errclass(gerr) == caldav->Estorage)
+				dropbase(s, uid);
+			else
+				return gerr;
+			r.conflicts++;
+			sys->remove(path);
+			continue;
+		}
+		return "parse: outbox op";
+	}
+	return nil;
+}
+
 loadstate(s: ref Sync)
 {
 	(data, err) := readwhole(statepath(s));
@@ -508,7 +669,7 @@ open(st: ref Store, cl: ref Client, name, coll: string): (ref Sync, string)
 	ensuredir(root);
 	ensuredir(root + "/conflict");
 	ensuredir(root + "/" + name);
-	s := ref Sync(st, ref Remote(0, cl, nil, cl.col.url), name, coll,
+	s := ref Sync(st, ref Remote(0, cl, nil, cl.col.url, nil, nil, 0, 0, 0), name, coll,
 		"", big 0, nil);
 	loadstate(s);
 	return (s, nil);
@@ -537,8 +698,34 @@ opennine(st: ref Store, mnt: string, name, coll: string): (ref Sync, string)
 	base := mnt;
 	if(!hassuffix(base, "/"))
 		base += "/";
-	s := ref Sync(st, ref Remote(1, nil, base, base), name, coll,
+	s := ref Sync(st, ref Remote(1, nil, base, base, nil, nil, 0, 0, 0), name, coll,
 		"", big 0, nil);
+	loadstate(s);
+	return (s, nil);
+}
+
+openremote(st: ref Store, rem: ref Remote, name, coll: string): (ref Sync, string)
+{
+	sys = load Sys Sys->PATH;
+	caldev = load Caldev Caldev->PATH;
+	caldav = load Caldav Caldav->PATH;
+	if(sys == nil || caldev == nil)
+		return (nil, "proto: missing module");
+	if(st == nil || rem == nil)
+		return (nil, "proto: no store or remote");
+	if(!validname(name) || !validname(coll))
+		return (nil, "parse: bad federation or collection name");
+	if(st.st == nil || st.st.root == "")
+		return (nil, "proto: store has no root");
+	(dummy, ierr) := caldev->initstore(st.st.root);
+	dummy = dummy;
+	if(ierr != nil)
+		return (nil, ierr);
+	root := st.st.root + "/federation";
+	ensuredir(root);
+	ensuredir(root + "/conflict");
+	ensuredir(root + "/" + name);
+	s := ref Sync(st, rem, name, coll, "", big 0, nil);
 	loadstate(s);
 	return (s, nil);
 }
@@ -549,12 +736,20 @@ run(s: ref Sync): (ref Result, string)
 	err := caldev->reload(st);
 	if(err != nil)
 		return (nil, err);
+	head0 := caldev->head(st);
+	r := ref Result(0, 0, 0, 0, 0, s.token);
+	hadout := outboxlist(outboxdir(s));
+	if((oerr := replay(s, r, head0)) != nil)
+		return (nil, oerr);
+	# If an outbox existed, the failed run's changes are now either
+	# pushed or replayed; do not push them again.  Otherwise the cursor
+	# must stay where it was so this run's local changes are pushed.
+	if(hadout != nil)
+		s.cursor = head0;
 	changes: array of ref Caldev->Change;
 	(changes, err) = caldev->changes(st, s.coll, s.cursor);
 	if(err != nil)
 		return (nil, err);
-	head0 := caldev->head(st);
-	r := ref Result(0, 0, 0, 0, 0, s.token);
 
 	# ---- pull: fetch the bodies first, then apply them, so a
 	# transport failure leaves the token where it was.
@@ -584,6 +779,18 @@ run(s: ref Sync): (ref Result, string)
 		if(ierr != nil)
 			return (nil, ierr);
 	}
+	# Stage every downloaded body before changing the published tree.
+	tmpdir := s.store.st.root + "/federation/tmp/" + s.name;
+	ensuredir(s.store.st.root + "/federation");
+	ensuredir(s.store.st.root + "/federation/tmp");
+	ensuredir(tmpdir);
+	for(i = 0; i < len items; i++)
+		if(items[i] != nil){
+			se := writewhole(tmpdir + "/" + caldev->encuid(uidof(items[i].href)),
+				items[i].data);
+			if(se != nil)
+				return (nil, "storage: " + se);
+		}
 	it: ref Item;
 	le: ref Entry;
 	ch: ref Caldav->Change;
@@ -646,6 +853,9 @@ run(s: ref Sync): (ref Result, string)
 		setbase(s, uid, it.etag);
 		r.pulled++;
 	}
+	for(i = 0; i < len items; i++)
+		if(items[i] != nil)
+			sys->remove(tmpdir + "/" + caldev->encuid(uidof(items[i].href)));
 	s.token = ntok;
 	r.token = ntok;
 
@@ -681,6 +891,7 @@ run(s: ref Sync): (ref Result, string)
 				r.conflicts++;
 				continue;
 			}
+			saveoutbox(s, uid, "delete", be, nil, i);
 			return (nil, derr);
 		}
 		if(le == nil)
@@ -717,6 +928,7 @@ run(s: ref Sync): (ref Result, string)
 			r.conflicts++;
 			continue;
 		}
+		saveoutbox(s, uid, "put", im, d, i);
 		return (nil, perr);
 	}
 

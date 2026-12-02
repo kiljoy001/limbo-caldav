@@ -14,12 +14,19 @@ Calsync: module
 	};
 
 	# The five remote operations the engine uses, over HTTP/CalDAV or a
-	# mounted caldev tree.  kind: 0 HTTP, 1 9P.  No engine logic here.
+	# mounted caldev tree.  kind: 0 HTTP, 1 9P, 2 test stub.  No engine
+	# logic here.
 	Remote: adt {
 		kind:		int;
 		client:	ref Caldav->Client;
 		mnt:		string;
 		hrefbase:	string;
+		# kind 2 only
+		changes:	array of ref Caldav->Change;
+		items:	array of ref Caldav->Item;
+		failput:	int;
+		failmultiget:	int;
+		puts:		int;
 		sync:	fn(r: self ref Remote, token: string):
 				(array of ref Caldav->Change, string, string);
 		multiget: fn(r: self ref Remote, hrefs: array of string):
@@ -47,5 +54,7 @@ Calsync: module
 		   name, coll: string): (ref Sync, string);
 	opennine: fn(st: ref Caldev->Store, mnt: string,
 		   name, coll: string): (ref Sync, string);
+	openremote: fn(st: ref Caldev->Store, rem: ref Remote,
+		    name, coll: string): (ref Sync, string);
 	run:	fn(s: ref Sync): (ref Result, string);
 };
