@@ -73,6 +73,8 @@ acl: list of ref AclEnt;
 aclset: int;
 shown: array of string;
 listen9p: string;
+cmdlisten: string;
+authoff: int;
 keypath: string;
 tlsgen: int;
 
@@ -275,7 +277,7 @@ rebuild()
 
 usage()
 {
-	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-f links] [-T YYYY-MM-DD]\n");
+	sys->fprint(stderr, "usage: caldev [-D] [-r root] [-m mount] [-f links] [-T YYYY-MM-DD] [-l addr [-A]]\n");
 	raise "fail:usage";
 }
 
@@ -295,7 +297,7 @@ init(nil: ref Draw->Context, args: list of string)
 	today := "";
 	linksfile := "";
 	arg->init(args);
-	arg->setusage("caldev [-D] [-r root] [-m mount] [-f links] [-T date]");
+	arg->setusage("caldev [-D] [-r root] [-m mount] [-f links] [-T date] [-l addr [-A]]");
 	while((o := arg->opt()) != 0)
 		case o {
 		'D' => styxservers->traceset(1);
@@ -303,6 +305,8 @@ init(nil: ref Draw->Context, args: list of string)
 		'm' => mountpt = arg->earg();
 		'f' => linksfile = arg->earg();
 		'T' => today = arg->earg();
+		'l' => cmdlisten = arg->earg();
+		'A' => authoff = 1;
 		* => usage();
 		}
 	arg = nil;
@@ -344,6 +348,8 @@ init(nil: ref Draw->Context, args: list of string)
 				break;
 			}
 	loadconfig();
+	if(cmdlisten != "")
+		listen9p = cmdlisten;
 	if(len shown > 0){
 		keep: array of string;
 		for(i = 0; i < len shown; i++)
@@ -1253,7 +1259,10 @@ start9p(addr: string): string
 	if(listen9p != "")
 		return "listen: already listening on " + listen9p;
 	auth := 0;
-	if(keypath != "")
+	if(authoff){
+		if(!loopback(addr))
+			return "listen: -A is loopback only";
+	}else if(keypath != "")
 		auth = 1;
 	else if(!loopback(addr))
 		return "listen: non-loopback needs a key (ctl key)";

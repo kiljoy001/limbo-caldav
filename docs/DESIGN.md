@@ -2302,6 +2302,10 @@ writes.  The sync harness also starts factotum,
 adds a `service=caldav` password key, includes a link with no
 credentials and checks `ctl sync` resolves it.
 
+`t/caldev9p_test.b` covers `Caldev9p.mount` argument handling: a nil
+mount, auth without a key, a failed dial and unmounting an unmounted
+point are errors.  `tools/twoemu_test.sh` is the two-emu no-auth smoke.
+
 `t/calsrv_test.b` drives `calsrv` directly without a socket: create
 with `If-None-Match: *`, GET with ETag, replace with `If-Match`, stale
 and wildcard conditions, UID/file mismatch (409), bad paths, stale
@@ -2396,9 +2400,11 @@ Two roots are built from `.ref/infernode-bin`: `build/root-a` (the
 server) and `build/root-b` (the client), so neither binds the host
 root.  All traffic is loopback.
 
-- **No-auth smoke:** A runs `caldev -l tcp!127.0.0.1!5640 -A`; B runs
-  `caldev9p` with `auth=0` and mounts at `/mnt/caldev/a`; `ls`, read a
-  day file, write an object, read it back.
+- **No-auth smoke:** implemented in `tools/twoemu_test.sh`: A runs
+  `caldev -l tcp!127.0.0.1!<port> -A`; B mounts with `caldev9p`
+  (`auth=0`) at `/mnt/caldev`, reads A's object, writes its own and
+  lists both; A's store shows B's object.  The remaining bullets below
+  are the next phases and are not in that harness yet.
 - **With auth:** A runs `caldev -l ... -k /keys/caldev` (a key
   provisioned through the host auth/keyfs and made by
   `createsignerkey`); B loads the client key with `Auth->key` and
