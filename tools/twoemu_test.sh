@@ -33,6 +33,10 @@ $limbo $mods -o "$repo/build/root/dis/seed_store.dis" \
 	"$repo/tools/seed_store.b"
 $limbo $mods -o "$repo/build/root/dis/lockwrite.dis" \
 	"$repo/tools/lockwrite.b"
+$limbo $mods -o "$repo/build/root/dis/storeput.dis" \
+	"$repo/tools/storeput.b"
+$limbo $mods -o "$repo/build/root/dis/syncshow.dis" \
+	"$repo/tools/syncshow.b"
 
 for r in a b; do
 	cp -a "$repo/.ref/infernode-bin" "$base/root-$r"
@@ -42,6 +46,8 @@ for r in a b; do
 	cp "$repo/build/root/dis/c9p_client.dis" "$base/root-$r/dis/c9p_client.dis"
 	cp "$repo/build/root/dis/seed_store.dis" "$base/root-$r/dis/seed_store.dis"
 	cp "$repo/build/root/dis/lockwrite.dis" "$base/root-$r/dis/lockwrite.dis"
+	cp "$repo/build/root/dis/storeput.dis" "$base/root-$r/dis/storeput.dis"
+	cp "$repo/build/root/dis/syncshow.dis" "$base/root-$r/dis/syncshow.dis"
 	cp -a "$repo/build/root/module/." "$base/root-$r/module/"
 	cp "$repo/build/root/lib/tzdata" "$base/root-$r/lib/tzdata"
 	mkdir -p "$base/root-$r/store"
@@ -274,3 +280,45 @@ grep -q 'From B v2' "$base/root-a/store/objects/cal/a/$lseq.ics" || {
 	exit 1
 }
 echo "twoemu: PASS phase 2 (lock visible, conflict has both bodies, live is B, $aputs puts)"
+
+# Phase 3: calsrv PUT on A concurrent with B's 9P write; both commits,
+# then one sync token reaches both.
+"$base/root-a/emu" -r "$base/root-a" /dis/syncshow.dis -r /store \
+	> "$work/sync0.log" 2>&1
+tok=$(sed -n 's/.*<D:sync-token>\([^<]*\)<.*/\1/p' "$work/sync0.log" |
+	tail -1)
+[ -n "$tok" ] || { echo "twoemu: no initial sync token" >&2; exit 1; }
+
+"$base/root-a/emu" -r "$base/root-a" /dis/storeput.dis -r /store \
+	-u c -s 'From HTTP' > "$work/storeput.log" 2>&1 &
+cpid=$!
+echo "$cpid" > "$work/c.pid"
+"$base/root-b/emu" -r "$base/root-b" /dis/c9p_client.dis write \
+	"tcp!127.0.0.1!$port" /mnt/caldev cal d 'From B 9P' \
+	> "$work/write-d.log" 2>&1
+wait "$cpid"
+rm -f "$work/c.pid"
+grep -q 'storeput 201\|storeput 204' "$work/storeput.log" || {
+	echo "twoemu: calsrv PUT failed" >&2
+	cat "$work/storeput.log" >&2
+	exit 1
+}
+grep -q 'c9p write ok' "$work/write-d.log" || {
+	echo "twoemu: B 9P write d failed" >&2
+	cat "$work/write-d.log" >&2
+	exit 1
+}
+grep -q '^put cal c ' "$base/root-a/store/index.log" &&
+	grep -q '^put cal d ' "$base/root-a/store/index.log" || {
+	echo "twoemu: both phase-3 commits are not in the log" >&2
+	cat "$base/root-a/store/index.log" >&2
+	exit 1
+}
+"$base/root-a/emu" -r "$base/root-a" /dis/syncshow.dis -r /store -t "$tok" \
+	> "$work/sync1.log" 2>&1
+grep -q 'c.ics' "$work/sync1.log" && grep -q 'd.ics' "$work/sync1.log" || {
+	echo "twoemu: sync token did not reach both changes" >&2
+	cat "$work/sync1.log" >&2
+	exit 1
+}
+echo "twoemu: PASS phase 3 (HTTP+9P commits, sync reaches c and d)"
