@@ -15,6 +15,7 @@ tz: Tz;
 # module instance must not overlap.  The single-threaded disvm runs one
 # at a time; a future concurrent server would make the list a parameter.
 customzones: list of (string, ref Tz->Zone);
+warnedzones: list of string;
 
 zonefor(name: string): (ref Tz->Zone, string)
 {
@@ -22,6 +23,19 @@ zonefor(name: string): (ref Tz->Zone, string)
 		if((hd l).t0 == name)
 			return ((hd l).t1, nil);
 	return tz->zone(name);
+}
+
+warnzone(name: string)
+{
+	for(l := warnedzones; l != nil; l = tl l)
+		if(hd l == name)
+			return;
+	warnedzones = name :: warnedzones;
+	if(sys == nil)
+		init();
+	if(sys != nil)
+		sys->fprint(sys->fildes(2),
+			"icalendar: unknown TZID %s; using UTC\n", name);
 }
 outbuf: string;
 
@@ -34,6 +48,14 @@ init()
 #
 # Lists are immutable; these append helpers keep source order.
 #
+stridx(s, sub: string): int
+{
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			return i;
+	return -1;
+}
+
 addprop(c: ref Comp, p: ref Prop)
 {
 	c.props = appprop(c.props, p);
@@ -95,6 +117,10 @@ parse(data: array of byte): (ref Cal, string)
 	if(sys == nil)
 		init();
 	s := string data;
+	# A UTF-8 BOM before BEGIN: is not part of the content.
+	bi := stridx(s, "BEGIN:");
+	if(bi > 0 && bi <= 3)
+		s = s[bi:];
 	# unfold
 	lines: array of string;
 	start := 0;
@@ -399,7 +425,7 @@ parse_stamp(p: ref Prop, zone: ref Tz->Zone): (ref Stamp, string)
 		mo := int v[4:6];
 		d := int v[6:8];
 		return (ref Stamp(DkDate, big days(y, mo, d) * big 86400,
-				  y, mo, d, 0, 0, 0, tzid), nil);
+				  y, mo, d, 0, 0, 0, tzid, 0), nil);
 	}
 	if(len v < 15 || v[8] != 'T')
 		return (nil, "icalendar: bad date-time "+v);
@@ -412,18 +438,25 @@ parse_stamp(p: ref Prop, zone: ref Tz->Zone): (ref Stamp, string)
 	if(len v > 15 && v[15] == 'Z'){
 		kind = DkUtc;
 		return (ref Stamp(kind, big days(y,mo,d)*big 86400 +
-				  big (h*3600+mi*60+s), y,mo,d,h,mi,s, nil), nil);
+				  big (h*3600+mi*60+s), y,mo,d,h,mi,s, nil, 0), nil);
 	}
 	if(tzid != nil){
 		z: ref Tz->Zone;
 		zerr: string;
 		(z, zerr) = zonefor(tzid);
-		if(zerr != nil)
-			return (nil, zerr);
+		if(zerr != nil){
+			# DESIGN 10.4: unknown TZID uses UTC, keeps the name,
+			# marks the stamp and warns once.
+			warnzone(tzid);
+			(sec, err) := tz->utc().local2utc(y, mo, d, h, mi, s, 0);
+			if(err != nil)
+				return (nil, err);
+			return (ref Stamp(DkLocal, sec, y,mo,d,h,mi,s, tzid, 1), nil);
+		}
 		(sec, err) := z.local2utc(y, mo, d, h, mi, s, 0);
 		if(err != nil)
 			return (nil, err);
-		return (ref Stamp(DkLocal, sec, y,mo,d,h,mi,s, tzid), nil);
+		return (ref Stamp(DkLocal, sec, y,mo,d,h,mi,s, tzid, 0), nil);
 	}
 	kind = DkFloating;
 	if(zone == nil)
@@ -431,7 +464,7 @@ parse_stamp(p: ref Prop, zone: ref Tz->Zone): (ref Stamp, string)
 	(sec, err) := zone.local2utc(y, mo, d, h, mi, s, 0);
 	if(err != nil)
 		return (nil, err);
-	return (ref Stamp(kind, sec, y,mo,d,h,mi,s, nil), nil);
+	return (ref Stamp(kind, sec, y,mo,d,h,mi,s, nil, 0), nil);
 }
 
 stampsec(c: ref Comp, name: string, zone: ref Tz->Zone): (big, string)

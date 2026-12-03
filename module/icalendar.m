@@ -39,6 +39,7 @@ Icalendar: module
 		sec:	big;
 		y, mo, d, h, mi, s: int;
 		tzid:	string;
+		unknown:	int;	# TZID not in VTIMEZONE or tzdata
 	};
 
 	Rrule: adt {

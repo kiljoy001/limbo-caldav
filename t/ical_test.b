@@ -11,7 +11,8 @@ include "testing.m";
 
 include "icalendar.m";
 	ical: Icalendar;
-	Cal, Comp, Prop, Instance: import ical;
+	Cal, Comp, Prop, Instance, Stamp, Param: import ical;
+	DkLocal: import ical;
 
 tz: Tz;
 
@@ -596,6 +597,68 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
+	# DURATION alone sets the length; DTEND wins when both are present.
+	dur := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:dur\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDURATION:PT1H30M\r\n"+
+		"SUMMARY:Duration\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte dur);
+	t.assert(err == nil, "parse duration: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 10);
+		t.assert(err == nil, "expand duration: "+err);
+		if(len inst == 1)
+			t.asserteq(int (inst[0].end-inst[0].start), 5400, "duration length");
+	}
+	both := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
+		"UID:both\r\nDTSTAMP:20260101T000000Z\r\n"+
+		"DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n"+
+		"DURATION:PT2H\r\nSUMMARY:Both\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	(cal, err) = ical->parse(array of byte both);
+	t.assert(err == nil, "parse dtend+duration: "+err);
+	if(cal != nil){
+		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 10);
+		t.assert(err == nil, "expand dtend+duration: "+err);
+		if(len inst == 1)
+			t.asserteq(int (inst[0].end-inst[0].start), 3600, "DTEND wins over DURATION");
+	}
+
+	# BOM and bare LF are accepted; serialization is canonical CRLF.
+	bom := bomdata(array of byte ("BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:bom\n"+
+		"DTSTAMP:20260101T000000Z\nDTSTART:20260101T090000Z\n"+
+		"SUMMARY:BOM\nEND:VEVENT\nEND:VCALENDAR\n"));
+	(cal, err) = ical->parse(bom);
+	t.assert(err == nil, "parse BOM+bare LF: "+err);
+	if(cal != nil){
+		out := string ical->serialize(cal);
+		t.assert(len out > 6 && out[0:6] == "BEGIN:", "BOM stripped in output");
+		t.assert(strstr(out, "\r\n") >= 0, "serializer uses CRLF");
+		t.assert(barelf(out) == 0, "serializer has no bare LF");
+		(cal2, e2) := ical->parse(array of byte out);
+		t.assert(e2 == nil, "reparse canonical: "+e2);
+		if(cal2 != nil)
+			t.assertseq(string ical->serialize(cal2), out, "canonical stable");
+	}
+
+	# Unknown TZID: keep the name, use UTC, mark and warn once.
+	up := ref Prop("DTSTART", nil, "20260101T090000", "DTSTART;TZID=No/Such:20260101T090000", 0);
+	up.params = ref Param("TZID", "No/Such") :: nil;
+	st: ref Stamp;
+	(st, err) = ical->parse_stamp(up, tz->utc());
+	t.assert(err == nil, "unknown TZID accepted: "+err);
+	if(st != nil){
+		t.asserteq(int st.sec, 1767258000, "unknown TZID uses UTC");
+		t.asserteq(st.kind, DkLocal, "unknown TZID stays local");
+		t.asserteq(st.unknown, 1, "unknown TZID marked");
+		t.assertseq(st.tzid, "No/Such", "unknown TZID kept");
+	}
+	kp := ref Prop("DTSTART", nil, "20260101T090000", "DTSTART;TZID=America/New_York:20260101T090000", 0);
+	kp.params = ref Param("TZID", "America/New_York") :: nil;
+	(st, err) = ical->parse_stamp(kp, tz->utc());
+	t.assert(err == nil, "known TZID: "+err);
+	if(st != nil)
+		t.asserteq(st.unknown, 0, "known TZID not marked");
+
 	# Error cases: unterminated, END mismatch, RRULE, limit.
 	(cal, err) = ical->parse(array of byte "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n");
 	t.assert(cal == nil && err != nil, "unterminated refused");
@@ -833,8 +896,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		}
 	}
 
-	# A DTSTART that cannot be parsed must report its error, not be
-	# swallowed and dereference a nil stamp.
+	# An unknown TZID is not an error: UTC, the name kept, a warning.
 	badtz := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"+
 		"UID:badtz\r\nDTSTAMP:20260101T000000Z\r\n"+
 		"DTSTART;TZID=No/Such_Zone:20260115T090000\r\n"+
@@ -844,7 +906,12 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(err == nil, "parse bad tzid: "+err);
 	if(cal != nil){
 		(inst, err) = ical->expand(cal, tz->utc(), big 0, big 2000000000, 100);
-		t.assert(err != nil, "bad TZID expansion is an error");
+		t.assert(err == nil, "bad TZID expansion uses UTC: "+err);
+		if(len inst == 1){
+			t.asserteq(int inst[0].start, 1768467600, "bad TZID UTC start");
+			t.asserteq(int (inst[0].end-inst[0].start), 3600, "bad TZID length");
+		}else
+			t.assert(0, "bad TZID instance count");
 	}
 
 	# A gen error with no starts (a zone with no transitions, used by an
@@ -1001,6 +1068,25 @@ strstr(s, sub: string): int
 		if(s[i:i+len sub] == sub)
 			return i;
 	return -1;
+}
+
+bomdata(rest: array of byte): array of byte
+{
+	a := array[len rest + 3] of byte;
+	a[0] = byte 16rEF;
+	a[1] = byte 16rBB;
+	a[2] = byte 16rBF;
+	a[3:] = rest;
+	return a;
+}
+
+barelf(s: string): int
+{
+	n := 0;
+	for(i := 0; i < len s; i++)
+		if(s[i] == '\n' && (i == 0 || s[i-1] != '\r'))
+			n++;
+	return n;
 }
 
 finish(t: ref Testing->T)

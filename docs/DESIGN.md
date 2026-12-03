@@ -1239,11 +1239,13 @@ Icalendar: module
 
 Unknown properties survive through `raw`; an edit clears `raw` and the
 serializer rebuilds from name/params/value, refolding at 75 octets.
-`parse` accepts CRLF and LF; `serialize` emits CRLF and never splits a
-UTF-8 sequence.  `BYSETPOS` is applied after the other `BY*` rules and
+`parse` accepts CRLF, LF and a UTF-8 BOM before `BEGIN:`; `serialize`
+emits CRLF and never splits a UTF-8 sequence.  `BYSETPOS` is applied after the other `BY*` rules and
 before the `DTSTART` filter (RFC 5545 §3.3.10).  `UNTIL` is inclusive;
 `COUNT` counts the generated set before `EXDATE`.  `RDATE` accepts
-`PERIOD`; `DTEND`/`DURATION` conflict is a warning.  Expansion is
+`PERIOD`; if both `DTEND` and `DURATION` are present, `DTEND` sets the
+length and `DURATION` is ignored (recorded as a warning in the design,
+not a parse error).  Expansion is
 bounded by `limit` and returns an error, not a hang.  `expand`
 resolves each component's `TZID` through `Tz->zone`; embedded
 `VTIMEZONE` wins; the `zone` argument is for floating times and the
@@ -1993,7 +1995,8 @@ files because a 9P filesystem with many small files is slow to walk.
 For a `TZID`: (1) a matching `VTIMEZONE` in the object wins
 (RFC 5545 §3.6.5); (2) else `/lib/tzdata` (strip a leading `/`);
 (3) empty `TZID` (floating) uses the display zone; (4) else UTC,
-keep the `TZID`, mark `tz=unknown`, log once.
+keep the `TZID`, set `Stamp.unknown` and log once per name.  The
+stamp keeps `kind=DkLocal`; only the instant is resolved through UTC.
 
 Floating times are displayed in the configured zone but never rewritten.
 
@@ -2015,7 +2018,8 @@ An embedded `VTIMEZONE` overrides tzdata for its `TZID`.  Each
 `TZOFFSETFROM`), `TZOFFSETFROM`/`TZOFFSETTO`, `TZNAME`, optional yearly
 `RRULE` and `RDATE`; transitions are generated through the year after
 the query window and sorted.  A component with no usable transition is
-ignored, so an unknown TZID still falls back to tzdata and then errors.
+ignored, so an unknown TZID still falls back to tzdata and then to UTC
+with `Stamp.unknown=1` and a once-per-name warning.
 Several `VTIMEZONE` components with the same `TZID` are merged, and
 transitions at the same instant are deduplicated (DTSTART and an
 RRULE's first occurrence are one transition).  A POSIX tail is derived
