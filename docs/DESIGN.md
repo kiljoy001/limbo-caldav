@@ -963,7 +963,8 @@ cap 50 hrefs / 4 MiB per request.
 - A token from another collection, a malformed token, or `seq` below
   the snapshot base: 403 with `<D:valid-sync-token/>`; the client does
   a full query.
-- `sync-level` must be `1`; `infinite` is 403.
+- `sync-level` must be `1` (or absent); anything else, including
+  `infinite`, is 403 with `<D:valid-sync-level/>`.
 
 Reports we do not implement (`free-busy-query`, `principal-search`)
 return 403 with `<D:supported-report/>`; they are not advertised in
@@ -975,7 +976,10 @@ return 403 with `<D:supported-report/>`; they are not advertised in
 
 - Require `Content-Type: text/calendar` (parameters allowed); 415
   otherwise.
-- Body cap 10 MiB (object), 16 MiB (HTTP); 413 above.
+- Body cap 10 MiB (object), 16 MiB (HTTP); 413 above.  The object
+  boundary is inclusive: 10 MiB is stored, 10 MiB + 1 byte is 413.
+  Only the HTTP front end checks the media type; `Server.put` is the
+  store-level API and stays type-agnostic for tests and 9P peers.
 - Parse: one `VCALENDAR`, one UID, one component type, `DTSTART` for
   `VEVENT`; UID must match the href basename without `.ics`; 409 with
   `<C:no-uid-conflict/>` otherwise.
@@ -1001,6 +1005,8 @@ return 403 with `<D:supported-report/>`; they are not advertised in
   `calendar-timezone`, `calendar-description`, `calendar-color`,
   `calendar-order`; defaults are `VEVENT,VTODO`, empty timezone.
 - Commit a `collections/<name>/meta` and an initial empty state; 201.
+  The body is read into `Meta`: displayname, description, timezone,
+  color, order and the component set (default `VEVENT`, `VTODO`).
 - `MKCOL` is 405; `MKCALENDAR` is the CalDAV way.
 
 `PROPPATCH` on an object is 403 (properties live on collections).
@@ -1009,9 +1015,11 @@ return 403 with `<D:supported-report/>`; they are not advertised in
 
 - **ETag** = `"<sha256-hex>"` of the stored bytes.  Strong; changes on
   any byte change; stable across reads.
-- **ctag** = `"<collection>-<seq>"` where `seq` is the highest global
-  sequence affecting the collection (object or metadata).  A client
-  that sees the same ctag can skip the query.
+- **ctag** = `"<collection>-<seq>"` where `seq` is the highest
+  sequence that touched that collection (object put/delete or a
+  `meta` record), not the global head.  A client that sees the same
+  ctag can skip the query; a change to another collection does not
+  move it.
 - **sync-token** = `<collection>/<seq>`.  Opaque to clients; our client
   parses the final number for tests.  `seq` is the global sequence at
   the time of the response.  A future front end may wrap it in an

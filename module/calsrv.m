@@ -22,7 +22,7 @@ Calsrv: module
 		delete:	fn(s: self ref Server, user, path, ifmatch: string): ref Response;
 		options:	fn(s: self ref Server, user: string): ref Response;
 		propfind:	fn(s: self ref Server, user, path: string,
-				   depth: int): ref Response;
+				   depth: int, body: array of byte): ref Response;
 		mkcalendar:	fn(s: self ref Server, user, path: string,
 				   body: array of byte): ref Response;
 		proppatch:	fn(s: self ref Server, user, path: string,

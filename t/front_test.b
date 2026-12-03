@@ -228,12 +228,32 @@ init(nil: ref Draw->Context, nil: list of string)
 
 	body := string event("b", "Made");
 	put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Type: text/calendar; charset=utf-8\r\n" +
 		"If-None-Match: *\r\nContent-Length: " + string len body +
 		"\r\nConnection: close\r\n\r\n" + body;
 	resp = roundtrip(put);
 	t.assert(strstr(resp, "HTTP/1.1 201 Created\r\n") == 0, "put 201");
 	etag := etagof(resp);
 	t.assert(etag != nil && etag != "", "put etag");
+
+	# PUT media type: calendar accepted, everything else 415.
+	cbody := string event("c", "Media");
+	resp = roundtrip("PUT /calendars/ann/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Type: application/json\r\nContent-Length: " + string len cbody +
+		"\r\nConnection: close\r\n\r\n" + cbody);
+	t.assert(strstr(resp, "HTTP/1.1 415 Unsupported Media Type\r\n") == 0, "wrong media type 415");
+	resp = roundtrip("PUT /calendars/ann/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Length: " + string len cbody +
+		"\r\nConnection: close\r\n\r\n" + cbody);
+	t.assert(strstr(resp, "HTTP/1.1 415 Unsupported Media Type\r\n") == 0, "missing media type 415");
+	resp = roundtrip("PUT /calendars/ann/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Type: text/calendarish\r\nContent-Length: " + string len cbody +
+		"\r\nConnection: close\r\n\r\n" + cbody);
+	t.assert(strstr(resp, "HTTP/1.1 415 Unsupported Media Type\r\n") == 0, "bad media type suffix 415");
+	resp = roundtrip("PUT /calendars/ann/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Content-Type: text/calendar; charset=utf-8\r\nContent-Length: " + string len cbody +
+		"\r\nConnection: close\r\n\r\n" + cbody);
+	t.assert(strstr(resp, "HTTP/1.1 201 Created\r\n") == 0, "calendar media type 201");
 
 	resp = roundtrip("GET /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann + "Connection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 200 OK\r\n") == 0, "get 200");
@@ -256,7 +276,8 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.assert(strstr(resp, "/calendars/local/") < 0, "report no local href");
 
 	resp = roundtrip("PUT /calendars/bob/cal/c.ics HTTP/1.1\r\nHost: x\r\n" + bob +
-		"Content-Length: " + string len body + "\r\nConnection: close\r\n\r\n" + body);
+		"Content-Type: text/calendar\r\nContent-Length: " + string len body +
+		"\r\nConnection: close\r\n\r\n" + body);
 	t.assert(strstr(resp, "HTTP/1.1 403 Forbidden\r\n") == 0, "read-only put 403");
 	resp = roundtrip("GET /calendars/bob/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + bob + "Connection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 200 OK\r\n") == 0, "bob get 200");

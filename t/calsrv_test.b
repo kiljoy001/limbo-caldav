@@ -127,7 +127,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(r.status, 201, "mkcalendar status");
 	r = s.mkcalendar("local", fresh, nil);
 	t.asserteq(r.status, 405, "mkcalendar exists");
-	r = s.propfind("local", fresh, 0);
+	r = s.propfind("local", fresh, 0, nil);
 	t.asserteq(r.status, 207, "propfind fresh");
 	t.assert(strstr(string r.body, "resourcetype") >= 0, "propfind resourcetype");
 	t.assert(strstr(string r.body, "calendar") >= 0, "propfind calendar");
@@ -137,7 +137,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	r = s.put("local", u2url, event("u2", "Prop"), "", "*");
 	t.asserteq(r.status, 201, "u2 create");
 	etagU2 := calsrv->hdr(r, "ETag");
-	r = s.propfind("local", "/calendars/local/cal/", 1);
+	r = s.propfind("local", "/calendars/local/cal/", 1, nil);
 	t.asserteq(r.status, 207, "propfind depth1");
 	t.assert(strstr(string r.body, "u2.ics") >= 0, "propfind lists u2");
 	t.assert(etagU2 != nil && strstr(string r.body, etagU2) >= 0, "propfind etag");
@@ -233,7 +233,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	pp := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Renamed</D:displayname><C:calendar-description>Desc</C:calendar-description><A:calendar-color>#112233</A:calendar-color></D:prop></D:set></D:propertyupdate>";
 	r = s.proppatch("local", "/calendars/local/cal/", array of byte pp);
 	t.asserteq(r.status, 207, "proppatch status");
-	r = s.propfind("local", "/calendars/local/cal/", 0);
+	r = s.propfind("local", "/calendars/local/cal/", 0, nil);
 	t.assert(strstr(string r.body, "Renamed") >= 0, "proppatch displayname");
 	t.assert(strstr(string r.body, "Desc") >= 0, "proppatch description");
 	t.assert(strstr(string r.body, "#112233") >= 0, "proppatch color");
@@ -244,7 +244,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	pprm := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Kept</D:displayname></D:prop></D:set><D:remove><D:prop><A:calendar-color/></D:prop></D:remove></D:propertyupdate>";
 	r = s.proppatch("local", "/calendars/local/cal/", array of byte pprm);
 	t.asserteq(r.status, 207, "proppatch set+remove status");
-	r = s.propfind("local", "/calendars/local/cal/", 0);
+	r = s.propfind("local", "/calendars/local/cal/", 0, nil);
 	t.assert(strstr(string r.body, "Kept") >= 0, "proppatch set survives remove");
 	t.assert(strstr(string r.body, "#112233") < 0, "proppatch remove color");
 
@@ -297,10 +297,136 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(r.status, 403, "old token status");
 	t.assert(strstr(string r.body, "valid-sync-token") >= 0, "old token body");
 
+	# PROPFIND modes: named props, allprop, propname, unknown -> 404.
+	coll := "/calendars/local/cal/";
+	pf := "<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:CS=\"http://calendarserver.org/ns/\"><D:prop><D:resourcetype/><D:displayname/><CS:getctag/><D:sync-token/><D:getetag/><D:bogus/></D:prop></D:propfind>";
+	r = s.propfind("local", coll, 0, array of byte pf);
+	t.asserteq(r.status, 207, "named propfind status");
+	t.assert(strstr(string r.body, "getctag") >= 0, "named getctag");
+	t.assert(strstr(string r.body, "sync-token") >= 0, "named sync-token");
+	t.assert(strstr(string r.body, "bogus") >= 0, "named unknown echoed");
+	t.assert(strstr(string r.body, "getetag") >= 0, "named unknown getetag echoed");
+	t.asserteq(countsub(string r.body, "404 Not Found"), 1, "named one 404 group");
+	t.asserteq(countsub(string r.body, "200 OK"), 1, "named one 200 group");
+
+	r = s.propfind("local", coll, 1, array of byte
+		"<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\"><D:prop><D:getetag/><D:bogus/></D:prop></D:propfind>");
+	t.asserteq(r.status, 207, "object named status");
+	t.assert(strstr(string r.body, "u2.ics") >= 0, "object named lists u2");
+	t.assert(etagU2 != nil && strstr(string r.body, etagU2) >= 0, "object named etag");
+	# propfind is collection-scoped; an object path is not a collection.
+	r = s.propfind("local", "/calendars/local/cal/u2.ics", 0, nil);
+	t.asserteq(r.status, 404, "object propfind 404");
+
+	r = s.propfind("local", coll, 0, array of byte
+		"<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\"><D:allprop/></D:propfind>");
+	t.asserteq(r.status, 207, "allprop status");
+	t.assert(strstr(string r.body, "supported-calendar-component-set") >= 0, "allprop comps");
+	t.assert(strstr(string r.body, "getctag") >= 0, "allprop ctag");
+	t.assert(strstr(string r.body, "getetag") < 0, "allprop collection no getetag");
+
+	r = s.propfind("local", coll, 0, array of byte
+		"<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\"><D:propname/></D:propfind>");
+	t.asserteq(r.status, 207, "propname status");
+	t.assert(strstr(string r.body, "<D:displayname/>") >= 0, "propname displayname");
+	t.assert(strstr(string r.body, "<CS:getctag/>") >= 0, "propname ctag");
+	t.assert(strstr(string r.body, "Kept") < 0, "propname omits values");
+	t.assert(countsub(string r.body, "404 Not Found") == 0, "propname no 404");
+
+	r = s.propfind("local", coll, -1, nil);
+	t.asserteq(r.status, 403, "depth infinity 403");
+
+	# Every protected property is refused atomically.
+	prot := array[] of {"resourcetype", "getetag", "getctag", "sync-token",
+		"supported-calendar-component-set", "getcontentlength",
+		"getcontenttype", "getlastmodified"};
+	for(i := 0; i < len prot; i++){
+		p := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Must not stick</D:displayname><D:" + prot[i] + ">x</D:" + prot[i] + "></D:prop></D:set></D:propertyupdate>";
+		r = s.proppatch("local", coll, array of byte p);
+		t.asserteq(r.status, 403, "protected " + prot[i]);
+		t.assert(strstr(string r.body, "cannot-modify-protected-property") >= 0,
+			"protected tag " + prot[i]);
+	}
+	r = s.propfind("local", coll, 0, nil);
+	t.assert(strstr(string r.body, "Must not stick") < 0, "protected patch atomic");
+
+	# Settable metadata, including timezone and order.
+	ppset := "<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:set><D:prop><D:displayname>Proto</D:displayname><C:calendar-description>Proto desc</C:calendar-description><A:calendar-color>#abcdef</A:calendar-color><A:calendar-order>7</A:calendar-order><C:calendar-timezone>TZ-BEGIN</C:calendar-timezone></D:prop></D:set></D:propertyupdate>";
+	r = s.proppatch("local", coll, array of byte ppset);
+	t.asserteq(r.status, 207, "settable proppatch status");
+	t.assert(strstr(string r.body, "calendar-timezone") >= 0, "proppatch names timezone");
+	r = s.propfind("local", coll, 0, array of byte
+		"<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\" xmlns:A=\"http://apple.com/ns/ical/\"><D:prop><D:displayname/><C:calendar-description/><A:calendar-color/><A:calendar-order/><C:calendar-timezone/></D:prop></D:propfind>");
+	t.assert(strstr(string r.body, "Proto</D:displayname>") >= 0, "proppatch displayname value");
+	t.assert(strstr(string r.body, "Proto desc") >= 0, "proppatch description value");
+	t.assert(strstr(string r.body, "#abcdef") >= 0, "proppatch color value");
+	t.assert(strstr(string r.body, "<A:calendar-order>7</A:calendar-order>") >= 0, "proppatch order value");
+	t.assert(strstr(string r.body, "TZ-BEGIN") >= 0, "proppatch timezone value");
+
+	# ctag moves for create, replace, delete, MKCALENDAR and metadata,
+	# and only when this collection changed.
+	ct0 := "<none>";
+	r = s.propfind("local", coll, 0, array of byte
+		"<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\" xmlns:CS=\"http://calendarserver.org/ns/\"><D:prop><CS:getctag/></D:prop></D:propfind>");
+	ct0 = ctagof(string r.body);
+	t.assert(ct0 != "<none>", "ctag present");
+	cturl := "/calendars/local/cal/ct.ics";
+	r = s.put("local", cturl, event("ct", "Ctag"), "", "*");
+	t.asserteq(r.status, 201, "ctag create");
+	ct1url := "/calendars/local/cal/ct2.ics";
+	r = s.put("local", ct1url, event("ct2", "Ctag2"), "", "*");
+	ct1 := ctagafter(s, coll, "ctag create");
+	t.assert(ct1 != ct0, "ctag moves on create");
+	r = s.put("local", ct1url, event("ct2", "Ctag2 v2"), "*", "");
+	ct2 := ctagafter(s, coll, "ctag replace");
+	t.assert(ct2 != ct1, "ctag moves on replace");
+	ctet := calsrv->hdr(r, "ETag");
+	r = s.delete("local", ct1url, ctet);
+	t.asserteq(r.status, 204, "ctag delete");
+	ct3 := ctagafter(s, coll, "ctag delete");
+	t.assert(ct3 != ct2, "ctag moves on delete");
+
+	# A different collection does not move this ctag.
+	iso := "/calendars/local/iso/";
+	r = s.mkcalendar("local", iso, nil);
+	t.asserteq(r.status, 201, "ctag mkcalendar");
+	ctIso := ctagafter(s, iso, "ctag mkcalendar");
+	t.assert(ctIso != "" && ctIso != "<none>", "new collection ctag");
+	ct4 := ctagafter(s, coll, "ctag isolation");
+	t.assert(ct4 == ct3, "ctag ignores other collection");
+
+	r = s.proppatch("local", coll, array of byte
+		"<?xml version=\"1.0\"?><D:propertyupdate xmlns:D=\"DAV:\"><D:set><D:prop><D:displayname>Meta move</D:displayname></D:prop></D:set></D:propertyupdate>");
+	t.asserteq(r.status, 207, "ctag metadata patch");
+	ct5 := ctagafter(s, coll, "ctag metadata");
+	t.assert(ct5 != ct4, "ctag moves on metadata");
+
+	# sync-level must be 1.
+	for(i = 0; i < 2; i++){
+		lv := "infinite";
+		if(i == 1)
+			lv = "0";
+		r = s.report("local", coll, array of byte
+			("<?xml version=\"1.0\"?><D:sync-collection xmlns:D=\"DAV:\"><D:sync-token/><D:sync-level>" + lv + "</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"));
+		t.asserteq(r.status, 403, "sync-level " + lv + " 403");
+		t.assert(strstr(string r.body, "valid-sync-level") >= 0,
+			"sync-level " + lv + " body");
+	}
+
+	# PUT body boundary: exactly 10 MiB is accepted, one byte more 413.
+	bg := bigevent("bigobj", 10*1024*1024);
+	r = s.put("local", "/calendars/local/cal/bigobj.ics", bg, "", "*");
+	t.asserteq(r.status, 201, "10 MiB object accepted");
+	r = s.delete("local", "/calendars/local/cal/bigobj.ics", calsrv->hdr(r, "ETag"));
+	t.asserteq(r.status, 204, "big object deleted");
+	bg = bigevent("bigobj", 10*1024*1024 + 1);
+	r = s.put("local", "/calendars/local/cal/bigobj.ics", bg, "", "*");
+	t.asserteq(r.status, 413, "10 MiB + 1 object 413");
+
 	# DELETE of a collection removes it.
 	r = s.delete("local", fresh, "");
 	t.asserteq(r.status, 204, "collection delete");
-	r = s.propfind("local", fresh, 0);
+	r = s.propfind("local", fresh, 0, nil);
 	t.asserteq(r.status, 404, "deleted collection propfind");
 
 	finish(t);
@@ -334,6 +460,38 @@ countsub(s, sub: string): int
 		if(s[i:i+len sub] == sub)
 			n++;
 	return n;
+}
+
+ctagof(body: string): string
+{
+	i := strstr(body, "getctag>");
+	if(i < 0)
+		return "<none>";
+	i += len "getctag>";
+	j := strstr(body[i:], "<");
+	if(j < 0)
+		return "<none>";
+	return body[i:i+j];
+}
+
+ctagafter(s: ref Server, coll, why: string): string
+{
+	r := s.propfind("local", coll, 0, nil);
+	why = why;
+	return ctagof(string r.body);
+}
+
+bigevent(uid: string, n: int): array of byte
+{
+	head := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//limbo-caldav//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:" + uid + "\r\nSUMMARY:";
+	tail := "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	a := array[n] of byte;
+	for(i := 0; i < n; i++)
+		a[i] = byte 'A';
+	a[0:] = array of byte head;
+	a[n-len tail:] = array of byte tail;
+	return a;
 }
 
 finish(t: ref Testing->T)

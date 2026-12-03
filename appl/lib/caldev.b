@@ -515,6 +515,40 @@ head(s: ref Store): big
 	return st.lastseq;
 }
 
+# The highest sequence that touched this collection (object put/delete
+# or a metadata write), independent of other collections.  Ctags use
+# this; sync tokens use the global head.
+collhead(s: ref Store, coll: string): big
+{
+	st := s.st;
+	if(!validname(coll))
+		return big 0;
+	h := big 0;
+	lines := loglines(st);
+	for(i := 0; i < len lines; i++){
+		f := split(lines[i], " ");
+		if(len f == 0 || f[1] != coll)
+			continue;
+		v := big 0;
+		ok := 0;
+		case f[0] {
+		"put" or "del" =>
+			if(len f >= 4){
+				v = big f[3];
+				ok = 1;
+			}
+		"meta" =>
+			if(len f >= 3){
+				v = big f[2];
+				ok = 1;
+			}
+		}
+		if(ok && v > h)
+			h = v;
+	}
+	return h;
+}
+
 lookup(s: ref Store, coll, uid: string): (ref Entry, string)
 {
 	st := s.st;

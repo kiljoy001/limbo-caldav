@@ -38,6 +38,7 @@ Caldev: module
 	collections:	fn(s: ref Store): array of string;
 	reload:	fn(s: ref Store): string;
 	head:		fn(s: ref Store): big;
+	collhead:	fn(s: ref Store, coll: string): big;
 	lookup:	fn(s: ref Store, coll, uid: string): (ref Entry, string);
 	ls:		fn(s: ref Store, coll: string): (array of ref Entry, string);
 	changes:	fn(s: ref Store, coll: string, seq: big): (array of ref Change, string);

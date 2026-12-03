@@ -9,7 +9,7 @@ basenames because the URL spaces differ.
 
 ## Summary
 
-- cases: 15, matching: 3, deviations: 35
+- cases: 15, matching: 3, deviations: 30
 
 ## Deviations
 
@@ -23,15 +23,10 @@ basenames because the URL spaces differ.
 | principal | statuses | HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found | intentional: principal/home discovery is calsrv-specific |
 | propfind0 | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
 | propfind0 | dav | (absent) | `1, 2, 3, calendar-access, addressbook, extended-mkcol` | intentional: calsrv advertises DAV 1, calendar-access only |
-| propfind0 | token | `present` | `none` | intentional: the fixed calsrv prop set includes sync-token |
-| propfind0 | token_shape | `slash` | `none` | intentional: opaque server token form (DESIGN 6.5) |
-| propfind0 | props | displayname, getctag, resourcetype, supported-calendar-component-set, sync-token | displayname, getctag, resourcetype | intentional: calsrv returns its fixed PROPFIND property set |
 | propfind0 | statuses | HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found | Radicale difference: it emits a 404 propstat for an unrequested property |
 | propfind1 | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
 | propfind1 | dav | (absent) | `1, 2, 3, calendar-access, addressbook, extended-mkcol` | intentional: calsrv advertises DAV 1, calendar-access only |
-| propfind1 | token | `present` | `none` | intentional: the fixed calsrv prop set includes sync-token |
-| propfind1 | token_shape | `slash` | `none` | intentional: opaque server token form (DESIGN 6.5) |
-| propfind1 | props | displayname, getcontentlength, getcontenttype, getctag, getetag, resourcetype, supported-calendar-component-set, sync-token | getetag, resourcetype | intentional: calsrv returns its fixed PROPFIND property set |
+| propfind1 | statuses | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found, HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 200 OK | Radicale difference: it emits a 404 propstat for an unrequested property |
 | query | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
 | query | props | calendar-data, getcontentlength, getcontenttype, getetag | calendar-data, getetag | intentional: calsrv returns its fixed PROPFIND property set |
 | multiget | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
@@ -67,8 +62,8 @@ basenames because the URL spaces differ.
 |---|---|---|
 | well-known | status=`302` responses=`0` hrefs=(none) etag=`none` token=`none` | status=`301` responses=`0` hrefs=(none) etag=`none` token=`none` |
 | principal | status=`207` responses=`1` hrefs=, ann, ann etag=`none` token=`none` | status=`207` responses=`1` hrefs=, ann etag=`none` token=`none` |
-| propfind0 | status=`207` responses=`1` hrefs=cal etag=`none` token=`present` | status=`207` responses=`1` hrefs=cal etag=`none` token=`none` |
-| propfind1 | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`present` | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`none` |
+| propfind0 | status=`207` responses=`1` hrefs=cal etag=`none` token=`none` | status=`207` responses=`1` hrefs=cal etag=`none` token=`none` |
+| propfind1 | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`none` | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`none` |
 | query | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` |
 | multiget | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` |
 | sync0 | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`present` | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`present` |

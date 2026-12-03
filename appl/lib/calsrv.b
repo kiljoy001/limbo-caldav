@@ -176,7 +176,386 @@ xmlhead(): string
 {
 	return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
 		"<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"" +
-		" xmlns:A=\"http://apple.com/ns/ical/\">";
+		" xmlns:A=\"http://apple.com/ns/ical/\"" +
+		" xmlns:CS=\"http://calendarserver.org/ns/\">";
+}
+
+# ---- XML names -----------------------------------------------------
+#
+# Requests name properties with arbitrary prefixes.  We only need the
+# local name to find a live property and the original spelling to echo
+# an unknown one, so the scanner below is deliberately small.
+
+eqname(tag, local: string): int
+{
+	i := strstr(tag, ":");
+	if(i >= 0)
+		tag = tag[i+1:];
+	return tag == local;
+}
+
+localname(tag: string): string
+{
+	i := strstr(tag, ":");
+	if(i >= 0)
+		return tag[i+1:];
+	return tag;
+}
+
+# The index just past the opening tag whose local name is local, or -1.
+openof(body: string, local: string): int
+{
+	p := 0;
+	while(p < len body){
+		j := strstr(body[p:], "<");
+		if(j < 0)
+			return -1;
+		j += p;
+		if(j+1 < len body && body[j+1] == '/'){
+			k := strstr(body[j:], ">");
+			if(k < 0)
+				return -1;
+			p = j + k + 1;
+			continue;
+		}
+		k := j+1;
+		while(k < len body && body[k] != '>' && body[k] != ' ' &&
+		      body[k] != '\t' && body[k] != '/')
+			k++;
+		name := body[j+1:k];
+		if(eqname(name, local)){
+			e := strstr(body[j:], ">");
+			if(e < 0)
+				return -1;
+			e += j;
+			if(e > j && body[e-1] == '/')
+				return -1;	# self-closing: no interior
+			return e+1;
+		}
+		p = j+1;
+	}
+	return -1;
+}
+
+# The index of the closing tag for local, at or after start.
+closeof(body: string, start: int, local: string): int
+{
+	p := start;
+	while(p < len body){
+		j := strstr(body[p:], "</");
+		if(j < 0)
+			return -1;
+		j += p;
+		k := j+2;
+		while(k < len body && body[k] != '>')
+			k++;
+		if(k >= len body)
+			return -1;
+		if(eqname(body[j+2:k], local))
+			return j;
+		p = k+1;
+	}
+	return -1;
+}
+
+hastaglocal(body: string, local: string): int
+{
+	p := 0;
+	while(p < len body){
+		j := strstr(body[p:], "<");
+		if(j < 0)
+			return 0;
+		j += p;
+		if(j+1 < len body && body[j+1] == '/'){
+			k := strstr(body[j:], ">");
+			if(k < 0)
+				return 0;
+			p = j + k + 1;
+			continue;
+		}
+		k := j+1;
+		while(k < len body && body[k] != '>' && body[k] != ' ' &&
+		      body[k] != '\t' && body[k] != '/')
+			k++;
+		if(eqname(body[j+1:k], local))
+			return 1;
+		p = j+1;
+	}
+	return 0;
+}
+
+# Direct children of the first <...prop> element.
+propnames(body: string): array of string
+{
+	i := openof(body, "prop");
+	if(i < 0)
+		return nil;
+	end := closeof(body, i, "prop");
+	if(end < 0)
+		end = len body;
+	a: array of string;
+	p := i;
+	while(p < end){
+		j := strstr(body[p:end], "<");
+		if(j < 0)
+			break;
+		j += p;
+		if(j+1 < end && body[j+1] == '/'){
+			k := strstr(body[j:], ">");
+			if(k < 0)
+				break;
+			p = j + k + 1;
+			continue;
+		}
+		k := j+1;
+		while(k < end && body[k] != '>' && body[k] != ' ' &&
+		      body[k] != '\t' && body[k] != '/')
+			k++;
+		if(k > j+1)
+			a = addstr(a, body[j+1:k]);
+		e := strstr(body[j:], ">");
+		if(e < 0)
+			break;
+		p = j + e + 1;
+	}
+	return a;
+}
+
+# The public spelling we use for a property we know.
+canonname(name: string): string
+{
+	case name {
+	"calendar-description" or "calendar-timezone" or "calendar-data" or
+	"supported-calendar-component-set" or "max-resource-size" or
+	"calendar-home-set" or "calendar-user-address-set" =>
+		return "C:" + name;
+	"calendar-color" or "calendar-order" =>
+		return "A:" + name;
+	"getctag" =>
+		return "CS:" + name;
+	}
+	return "D:" + name;
+}
+
+# Try to keep the client's prefix for a 404 propstat when its namespace
+# is one we declare; otherwise use DAV.
+echoname(raw: string): string
+{
+	i := strstr(raw, ":");
+	if(i > 0){
+		p := raw[0:i];
+		if(p == "D" || p == "d" || p == "C" || p == "c" ||
+		   p == "A" || p == "a" || p == "CS" || p == "cs")
+			return raw;
+		return "D:" + raw[i+1:];
+	}
+	return "D:" + raw;
+}
+
+joinarr(a: array of string): string
+{
+	out := "";
+	for(i := 0; i < len a; i++)
+		out += a[i];
+	return out;
+}
+
+collallnames(m: ref Meta): array of string
+{
+	a := array[] of {"resourcetype", "displayname",
+		"supported-calendar-component-set", "getctag", "sync-token",
+		"current-user-principal", "principal-URL",
+		"supported-report-set", "current-user-privilege-set",
+		"max-resource-size"};
+	if(m != nil){
+		if(m.description != nil && m.description != "")
+			a = addstr(a, "calendar-description");
+		if(m.color != nil && m.color != "")
+			a = addstr(a, "calendar-color");
+		if(m.order != nil && m.order != "")
+			a = addstr(a, "calendar-order");
+		if(m.timezone != nil && m.timezone != "")
+			a = addstr(a, "calendar-timezone");
+	}
+	return a;
+}
+
+objallnames(): array of string
+{
+	return array[] of {"resourcetype", "getetag", "getcontenttype",
+		"getcontentlength", "getlastmodified"};
+}
+
+compsxml(cal: string, m: ref Meta): string
+{
+	out := "<C:supported-calendar-component-set>";
+	cs: list of string;
+	if(m != nil && m.comps != nil)
+		cs = m.comps;
+	else
+		cs = "VEVENT" :: "VTODO" :: nil;
+	for(; cs != nil; cs = tl cs)
+		out += "<C:comp name=\"" + xescp(hd cs) + "\"/>";
+	return out + "</C:supported-calendar-component-set>";
+}
+
+# The complete element for a live collection property, or (0, nil).
+collprop(s: ref Server, coll: string, m: ref Meta, user, name: string):
+	(int, string)
+{
+	cseq := string caldev->collhead(s.store, coll);
+	head := string caldev->head(s.store);
+	case name {
+	"resourcetype" =>
+		return (1, "<D:resourcetype><D:collection/><C:calendar/></D:resourcetype>");
+	"displayname" =>
+		dn := coll;
+		if(m != nil && m.displayname != nil && m.displayname != "")
+			dn = m.displayname;
+		return (1, "<D:displayname>" + xescp(dn) + "</D:displayname>");
+	"supported-calendar-component-set" =>
+		return (1, compsxml(coll, m));
+	"getctag" =>
+		return (1, "<CS:getctag>\"" + xescp(coll) + "-" + cseq +
+			"\"</CS:getctag>");
+	"sync-token" =>
+		return (1, "<D:sync-token>" + xescp(coll) + "/" + head +
+			"</D:sync-token>");
+	"current-user-principal" =>
+		return (1, "<D:current-user-principal><D:href>/principals/" +
+			xescp(user) + "/</D:href></D:current-user-principal>");
+	"principal-URL" =>
+		return (1, "<D:principal-URL><D:href>/principals/" +
+			xescp(user) + "/</D:href></D:principal-URL>");
+	"supported-report-set" =>
+		return (1, "<D:supported-report-set>" +
+			"<D:supported-report><D:report><C:calendar-query/></D:report></D:supported-report>" +
+			"<D:supported-report><D:report><C:calendar-multiget/></D:report></D:supported-report>" +
+			"<D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>" +
+			"</D:supported-report-set>");
+	"current-user-privilege-set" =>
+		return (1, "<D:current-user-privilege-set>" +
+			"<D:privilege><D:read/></D:privilege>" +
+			"<D:privilege><D:write/></D:privilege>" +
+			"<D:privilege><D:write-content/></D:privilege>" +
+			"<D:privilege><D:bind/></D:privilege>" +
+			"<D:privilege><D:unbind/></D:privilege>" +
+			"</D:current-user-privilege-set>");
+	"max-resource-size" =>
+		return (1, "<C:max-resource-size>10485760</C:max-resource-size>");
+	"calendar-description" =>
+		if(m != nil && m.description != nil && m.description != "")
+			return (1, "<C:calendar-description>" +
+				xescp(m.description) + "</C:calendar-description>");
+	"calendar-timezone" =>
+		if(m != nil && m.timezone != nil && m.timezone != "")
+			return (1, "<C:calendar-timezone>" +
+				xescp(m.timezone) + "</C:calendar-timezone>");
+	"calendar-color" =>
+		if(m != nil && m.color != nil && m.color != "")
+			return (1, "<A:calendar-color>" + xescp(m.color) +
+				"</A:calendar-color>");
+	"calendar-order" =>
+		if(m != nil && m.order != nil && m.order != "")
+			return (1, "<A:calendar-order>" + xescp(m.order) +
+				"</A:calendar-order>");
+	}
+	return (0, "");
+}
+
+objprop(s: ref Server, coll: string, e: ref Entry, name: string): (int, string)
+{
+	case name {
+	"resourcetype" =>
+		return (1, "<D:resourcetype/>");
+	"getetag" =>
+		return (1, "<D:getetag>" + xescp(e.etag) + "</D:getetag>");
+	"getcontenttype" =>
+		return (1, "<D:getcontenttype>text/calendar; charset=utf-8</D:getcontenttype>");
+	"getcontentlength" =>
+		return (1, "<D:getcontentlength>" + string e.size +
+			"</D:getcontentlength>");
+	"getlastmodified" =>
+		lm := "";
+		if(httpd != nil)
+			lm = httpd->date(int e.mtime);
+		return (1, "<D:getlastmodified>" + xescp(lm) +
+			"</D:getlastmodified>");
+	"calendar-data" =>
+		(data, err) := caldev->read(s.store, coll, e.uid);
+		if(err != nil)
+			return (0, "");
+		return (1, "<C:calendar-data>" + xescp(string data) +
+			"</C:calendar-data>");
+	}
+	return (0, "");
+}
+
+propstat(ok, miss: array of string): string
+{
+	out := "";
+	if(len ok > 0)
+		out += "<D:propstat><D:prop>" + joinarr(ok) +
+			"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>";
+	if(len miss > 0)
+		out += "<D:propstat><D:prop>" + joinarr(miss) +
+			"</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>";
+	return out;
+}
+
+collmultiresp(s: ref Server, coll: string, m: ref Meta, user: string,
+	      names: array of string, mode: int): string
+{
+	ok: array of string;
+	miss: array of string;
+	if(mode == 2){
+		for(i := 0; i < len names; i++)
+			ok = addstr(ok, "<" + canonname(names[i]) + "/>");
+	}else if(mode == 1){
+		for(i := 0; i < len names; i++){
+			(found, val) := collprop(s, coll, m, user, names[i]);
+			if(found)
+				ok = addstr(ok, val);
+		}
+	}else{
+		for(i := 0; i < len names; i++){
+			(found, val) := collprop(s, coll, m, user,
+				localname(names[i]));
+			if(found)
+				ok = addstr(ok, val);
+			else
+				miss = addstr(miss, "<" + echoname(names[i]) + "/>");
+		}
+	}
+	return "<D:response><D:href>" + xescp(collhref(coll)) +
+		"</D:href>" + propstat(ok, miss) + "</D:response>";
+}
+
+objmultiresp(s: ref Server, coll: string, e: ref Entry,
+	     names: array of string, mode: int): string
+{
+	ok: array of string;
+	miss: array of string;
+	if(mode == 2){
+		for(i := 0; i < len names; i++)
+			ok = addstr(ok, "<" + canonname(names[i]) + "/>");
+	}else if(mode == 1){
+		for(i := 0; i < len names; i++){
+			(found, val) := objprop(s, coll, e, names[i]);
+			if(found)
+				ok = addstr(ok, val);
+		}
+	}else{
+		for(i := 0; i < len names; i++){
+			(found, val) := objprop(s, coll, e, localname(names[i]));
+			if(found)
+				ok = addstr(ok, val);
+			else
+				miss = addstr(miss, "<" + echoname(names[i]) + "/>");
+		}
+	}
+	return "<D:response><D:href>" + xescp(objhref(coll, e)) +
+		"</D:href>" + propstat(ok, miss) + "</D:response>";
 }
 
 collresp(s: ref Server, coll: string): string
@@ -453,7 +832,9 @@ open(root, base: string): (ref Server, string)
 	caldev = load Caldev Caldev->PATH;
 	ical = load Icalendar Icalendar->PATH;
 	tz = load Tz Tz->PATH;
-	if(sys == nil || caldev == nil || ical == nil || tz == nil)
+	httpd = load Httpd Httpd->PATH;
+	if(sys == nil || caldev == nil || ical == nil || tz == nil ||
+	   httpd == nil)
 		return (nil, "calsrv: missing module");
 	st: ref Store;
 	err: string;
@@ -569,24 +950,83 @@ Server.options(s: self ref Server, user: string): ref Response
 	return r;
 }
 
-Server.propfind(s: self ref Server, user, path: string, depth: int): ref Response
+Server.propfind(s: self ref Server, user, path: string, depth: int,
+		body: array of byte): ref Response
 {
-	user = user;
 	if(depth < 0)
 		return resp(403, nil, nil, nil);
 	(coll, ok) := parsecollection(path);
 	if(!ok || !hascollection(s, coll))
 		return resp(404, nil, nil, nil);
-	body := xmlhead() + collresp(s, coll);
+	req := "";
+	if(body != nil)
+		req = string body;
+	mode := 0;
+	names: array of string;
+	if(hastaglocal(req, "propname"))
+		mode = 2;
+	else if(hastaglocal(req, "allprop") || req == "")
+		mode = 1;
+	else
+		names = propnames(req);
+	m: ref Meta;
+	(m, nil) = caldev->meta(s.store, coll);
+	out := xmlhead();
+	if(mode == 1)
+		out += collmultiresp(s, coll, m, user, collallnames(m), 1);
+	else if(mode == 2)
+		out += collmultiresp(s, coll, m, user, collallnames(m), 2);
+	else
+		out += collmultiresp(s, coll, m, user, names, 0);
 	if(depth > 0){
 		(es, lerr) := caldev->ls(s.store, coll);
 		if(lerr != nil)
 			return resp(500, nil, nil, nil);
-		for(i := 0; i < len es; i++)
-			body += objresp(coll, es[i], 0, s);
+		for(i := 0; i < len es; i++){
+			if(mode == 1)
+				out += objmultiresp(s, coll, es[i], objallnames(), 1);
+			else if(mode == 2)
+				out += objmultiresp(s, coll, es[i], objallnames(), 2);
+			else
+				out += objmultiresp(s, coll, es[i], names, 0);
+		}
 	}
-	body += "</D:multistatus>";
-	return xmlresp(207, body);
+	out += "</D:multistatus>";
+	return xmlresp(207, out);
+}
+
+# Every <...comp name="..."/> in a MKCALENDAR body.
+compnames(body: string): list of string
+{
+	out: list of string;
+	p := 0;
+	while(p < len body){
+		j := strstr(body[p:], "<");
+		if(j < 0)
+			break;
+		j += p;
+		if(j+1 < len body && body[j+1] == '/'){
+			k := strstr(body[j:], ">");
+			if(k < 0)
+				break;
+			p = j + k + 1;
+			continue;
+		}
+		k := j+1;
+		while(k < len body && body[k] != '>' && body[k] != ' ' &&
+		      body[k] != '\t' && body[k] != '/')
+			k++;
+		if(eqname(body[j+1:k], "comp")){
+			e := strstr(body[j:], ">");
+			if(e >= 0){
+				nm := xmlattr(body[j:j+e+1], "comp", "name");
+				if(nm != "")
+					out = nm :: out;
+			}
+		}
+		p = j+1;
+	}
+	return revstr(out);
 }
 
 Server.mkcalendar(s: self ref Server, user, path: string,
@@ -598,15 +1038,45 @@ Server.mkcalendar(s: self ref Server, user, path: string,
 		return resp(404, nil, nil, nil);
 	if(hascollection(s, coll))
 		return resp(405, nil, nil, nil);
-	dn := "";
+	req := "";
 	if(body != nil)
-		dn = xmltext(string body, "displayname");
+		req = string body;
+	dn := xmltext(req, "displayname");
 	if(dn == "")
 		dn = coll;
+	desc := xmltext(req, "calendar-description");
+	color := xmltext(req, "calendar-color");
+	order := xmltext(req, "calendar-order");
+	zone := xmltext(req, "calendar-timezone");
+	comps := compnames(req);
+	if(comps == nil)
+		comps = "VEVENT" :: "VTODO" :: nil;
 	if(caldev->setmeta(s.store, coll,
-		ref Meta(dn, "", "", "", "", nil)) != nil)
+		ref Meta(dn, desc, color, order, zone, comps)) != nil)
 		return resp(500, nil, nil, nil);
 	return resp(201, nil, nil, nil);
+}
+
+hasprop(names: array of string, name: string): int
+{
+	for(i := 0; i < len names; i++)
+		if(localname(names[i]) == name)
+			return 1;
+	return 0;
+}
+
+inlist(a: array of string, s: string): int
+{
+	for(i := 0; i < len a; i++)
+		if(a[i] == s)
+			return 1;
+	return 0;
+}
+
+protectederr(): ref Response
+{
+	return xmlresp(403,
+		"<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>");
 }
 
 Server.proppatch(s: self ref Server, user, path: string,
@@ -621,57 +1091,75 @@ Server.proppatch(s: self ref Server, user, path: string,
 		req = string body;
 	if(req == "")
 		return resp(400, nil, nil, nil);
-	protected := array[] of {
-		"getetag", "resourcetype", "getcontentlength", "getcontenttype",
-		"sync-token", "getctag", "supported-calendar-component-set"
-	};
-	for(i := 0; i < len protected; i++)
-		if(hastag(req, protected[i]))
-			return xmlresp(403,
-				"<D:error xmlns:D=\"DAV:\"><D:cannot-modify-protected-property/></D:error>");
-	m: ref Meta;
-	(m, nil) = caldev->meta(s.store, coll);
-	dn := m.displayname;
-	desc := m.description;
-	color := m.color;
-	order := m.order;
-	zone := m.timezone;
 	setpart := elementinner(req, "set");
 	rempart := elementinner(req, "remove");
 	if(setpart == "" && rempart == "")
 		return resp(400, nil, nil, nil);
-	if(hastag(setpart, "displayname") || hastag(rempart, "displayname")){
+	i: int;
+	sn := propnames(setpart);
+	rn := propnames(rempart);
+	allowed := array[] of {"displayname", "calendar-description",
+		"calendar-color", "calendar-order", "calendar-timezone"};
+	for(i = 0; i < len sn; i++)
+		if(!inlist(allowed, localname(sn[i])))
+			return protectederr();
+	for(i = 0; i < len rn; i++)
+		if(!inlist(allowed, localname(rn[i])))
+			return protectederr();
+	m: ref Meta;
+	(m, nil) = caldev->meta(s.store, coll);
+	dn := "";
+	desc := "";
+	color := "";
+	order := "";
+	zone := "";
+	if(m != nil){
+		dn = m.displayname;
+		desc = m.description;
+		color = m.color;
+		order = m.order;
+		zone = m.timezone;
+	}
+	if(hasprop(sn, "displayname") || hasprop(rn, "displayname")){
 		dn = xmltext(setpart, "displayname");
-		if(hastag(rempart, "displayname"))
+		if(hasprop(rn, "displayname"))
 			dn = "";
 	}
-	if(hastag(setpart, "calendar-description") || hastag(rempart, "calendar-description")){
+	if(hasprop(sn, "calendar-description") || hasprop(rn, "calendar-description")){
 		desc = xmltext(setpart, "calendar-description");
-		if(hastag(rempart, "calendar-description"))
+		if(hasprop(rn, "calendar-description"))
 			desc = "";
 	}
-	if(hastag(setpart, "calendar-color") || hastag(rempart, "calendar-color")){
+	if(hasprop(sn, "calendar-color") || hasprop(rn, "calendar-color")){
 		color = xmltext(setpart, "calendar-color");
-		if(hastag(rempart, "calendar-color"))
+		if(hasprop(rn, "calendar-color"))
 			color = "";
 	}
-	if(hastag(setpart, "calendar-order") || hastag(rempart, "calendar-order")){
+	if(hasprop(sn, "calendar-order") || hasprop(rn, "calendar-order")){
 		order = xmltext(setpart, "calendar-order");
-		if(hastag(rempart, "calendar-order"))
+		if(hasprop(rn, "calendar-order"))
 			order = "";
 	}
-	if(hastag(setpart, "calendar-timezone") || hastag(rempart, "calendar-timezone")){
+	if(hasprop(sn, "calendar-timezone") || hasprop(rn, "calendar-timezone")){
 		zone = xmltext(setpart, "calendar-timezone");
-		if(hastag(rempart, "calendar-timezone"))
+		if(hasprop(rn, "calendar-timezone"))
 			zone = "";
 	}
+	comps: list of string;
+	if(m != nil)
+		comps = m.comps;
 	if(caldev->setmeta(s.store, coll,
-		ref Meta(dn, desc, color, order, zone, m.comps)) != nil)
+		ref Meta(dn, desc, color, order, zone, comps)) != nil)
 		return resp(500, nil, nil, nil);
+	names: array of string;
+	for(i = 0; i < len sn; i++)
+		names = addstr(names, "<" + canonname(localname(sn[i])) + "/>");
+	for(i = 0; i < len rn; i++)
+		names = addstr(names, "<" + canonname(localname(rn[i])) + "/>");
 	out := xmlhead() + "<D:response><D:href>" + xescp(collhref(coll)) +
-		"</D:href><D:propstat><D:prop><D:displayname/></D:prop>" +
-		"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>" +
-		"</D:multistatus>";
+		"</D:href><D:propstat><D:prop>" + joinarr(names) +
+		"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>" +
+		"</D:response></D:multistatus>";
 	return xmlresp(207, out);
 }
 
@@ -868,8 +1356,17 @@ syncerr(): ref Response
 		"<D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>");
 }
 
+synclevelerr(): ref Response
+{
+	return xmlresp(403,
+		"<D:error xmlns:D=\"DAV:\"><D:valid-sync-level/></D:error>");
+}
+
 syncop(s: ref Server, coll, req: string): ref Response
 {
+	lev := xmltext(req, "sync-level");
+	if(lev != "" && lev != "1")
+		return synclevelerr();
 	if(caldev->reload(s.store) != nil)
 		return resp(500, nil, nil, nil);
 	token := xmltext(req, "sync-token");
@@ -1423,6 +1920,16 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 			cr.body = nil;
 		return convert(cr);
 	"PUT" =>
+		ct := reqhdr(r, "Content-Type");
+		if(ct == nil)
+			return statusresp(415, "Unsupported Media Type\n");
+		cl := lower(ct);
+		typ := "text/calendar";
+		if(len cl < len typ || cl[0:len typ] != typ)
+			return statusresp(415, "Unsupported Media Type\n");
+		rest := cl[len typ:];
+		if(rest != "" && rest[0] != ';')
+			return statusresp(415, "Unsupported Media Type\n");
 		return convert(f.srv.put(user, local, r.body,
 			reqhdr(r, "If-Match"), reqhdr(r, "If-None-Match")));
 	"DELETE" =>
@@ -1434,7 +1941,8 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 			depth = -1;
 		else if(ds != nil)
 			depth = atoi(ds);
-		return rewritehrefs(convert(f.srv.propfind(user, local, depth)), user);
+		return rewritehrefs(convert(f.srv.propfind(user, local, depth,
+			r.body)), user);
 	"PROPPATCH" =>
 		return convert(f.srv.proppatch(user, local, r.body));
 	"MKCALENDAR" =>

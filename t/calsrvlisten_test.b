@@ -459,6 +459,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(strstr(sr, "UID:a") > 0, "sequence report data");
 		bod := string event("b", "Made");
 		put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" +
+			"Content-Type: text/calendar; charset=utf-8\r\n" +
 			"If-None-Match: *\r\nContent-Length: " + string len bod +
 			"\r\n\r\n" + bod;
 		sr = reqconn(sc, put);
@@ -468,6 +469,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assert(et != "", "sequence create etag");
 		bod2 := string event("b", "Changed");
 		put2 := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" +
+			"Content-Type: text/calendar\r\n" +
 			"If-Match: " + et + "\r\nContent-Length: " + string len bod2 +
 			"\r\n\r\n" + bod2;
 		sr = reqconn(sc, put2);
