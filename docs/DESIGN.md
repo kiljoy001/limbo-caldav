@@ -601,8 +601,10 @@ Request rules:
   (request-smuggling defence: 400 and close).
 - `Transfer-Encoding: chunked`: decode, reject chunk extensions over
   1 KiB, cap the decoded body at `Limits.body`.
-- `Expect: 100-continue`: send `HTTP/1.1 100 Continue\r\n\r\n` before
-  reading the body; otherwise 417.
+- `Expect: 100-continue`: when the body is not already buffered, send
+  `HTTP/1.1 100 Continue\r\n\r\n` before reading it; any other
+  expectation is 417 before the body.  A body already present in the
+  buffer is served directly (the interim response is optional then).
 - `Content-Length` required for PUT/REPORT/PROPFIND bodies unless
   chunked.
 - Keep-alive: HTTP/1.1 default; `Connection: close` honoured; at most
@@ -614,8 +616,11 @@ Request rules:
 - `OPTIONS *`: 200 with `Allow`/`DAV`.
 
 Limits are enforced before allocation: 8 KiB line, 16 KiB headers, 64
-headers, 16 MiB body, 100 requests, 30 s idle.  A violation is 400,
-413, 414 or 431 and closes the connection.
+headers, 16 MiB body, 100 requests, 30 s idle.  The serve loop reads
+the method and `Content-Length` from complete headers and applies
+`bodycap` before parsing (`PUT` 10 MiB, XML methods 1 MiB), so an
+oversize request is 413 rather than 400.  A violation is 400, 413,
+414 or 431 and closes the connection.
 
 ### 5.3 Connections, deadlines, slow clients
 
@@ -631,7 +636,12 @@ first.  The plain `serveconn`/pipe path has no group and does not time
 out, so in-process tests are unaffected.  Per-source and total
 pre-auth connection caps follow
 `.ref/appl/cmd/listen.b:31-75,400-432`: default 8 per source, 64
-total.
+total, overridable through `Limits.persource`/`Limits.total`.  The
+accept loop holds one `Httpd.Conncap` per listener, refuses an
+over-limit plain connection with 503, closes an over-limit TLS
+connection before the handshake, and releases the slot when the
+handler returns.  `acceptplain` exposes the same loop on a caller's
+announced connection for tests.
 
 On a single-threaded `disvm` a blocking read in one handler can still
 stall the VM; the watchdog is the mitigation, and a reverse proxy is

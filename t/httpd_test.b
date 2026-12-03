@@ -14,7 +14,7 @@ include "testing.m";
 include "httpd.m";
 	httpd: Httpd;
 	Request, Response, Header, Limits: import httpd;
-	Tlsconf: import httpd;
+	Tlsconf, Conncap: import httpd;
 
 include "tls.m";
 	tlsclient: TLS;
@@ -76,6 +76,21 @@ readresp(fd: ref Sys->FD): string
 			}
 		}
 		if(hdr >= 0 && cl >= 0 && n >= hdr+4+cl)
+			break;
+	}
+	return string buf[0:n];
+}
+
+readhead(fd: ref Sys->FD): string
+{
+	buf := array[4096] of byte;
+	n := 0;
+	for(;;){
+		m := sys->read(fd, buf[n:], len buf - n);
+		if(m <= 0)
+			break;
+		n += m;
+		if(strstr(string buf[0:n], "\r\n\r\n") >= 0)
 			break;
 	}
 	return string buf[0:n];
@@ -204,7 +219,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		t.assertseq(string req.body, "hello world", "chunked body");
 	t.asserteq(used, len chunked - 4, "chunked consumed");
 
-	lim := ref Limits(100, 20, 4, 8, 100, 30000);
+	lim := ref Limits(100, 20, 4, 8, 100, 30000, 0, 0);
 	dreq: ref Request;
 	dused: int;
 	(dreq, dused, err) = httpd->parse(array of byte get, lim);
@@ -262,6 +277,111 @@ init(nil: ref Draw->Context, nil: list of string)
 	t.asserteq(httpd->keepalive("HTTP/1.0", "", 0, 100), 0, "1.0 default close");
 	t.asserteq(httpd->keepalive("HTTP/1.0", "keep-alive", 0, 100), 1, "1.0 keepalive");
 	t.asserteq(httpd->keepalive("HTTP/1.1", "", 100, 100), 0, "max requests");
+
+	# Pre-auth connection caps: per source and total, with release.
+	cap := httpd->capnew(ref Limits(0, 0, 0, 0, 0, 0, 2, 3));
+	t.asserteq(cap.allow("a"), 1, "cap first a");
+	t.asserteq(cap.allow("a"), 1, "cap second a");
+	t.asserteq(cap.allow("a"), 0, "cap per-source");
+	t.asserteq(cap.allow("b"), 1, "cap other source");
+	cap.release("a");
+	t.asserteq(cap.allow("c"), 1, "cap total slot after release");
+	t.asserteq(cap.allow("a"), 0, "cap total refuses");
+	t.asserteq(cap.allow("b"), 0, "cap per-source still refuses");
+
+	# Expect: 100-continue gets an interim response before the body.
+	ec2s := array[2] of ref Sys->FD;
+	es2c := array[2] of ref Sys->FD;
+	t.assert(sys->pipe(ec2s) == 0 && sys->pipe(es2c) == 0, "expect pipes");
+	edone := chan of string;
+	spawn runserver(ec2s[0], es2c[1], edone);
+	ehdr := "PUT /u HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n";
+	sys->write(ec2s[1], array of byte ehdr, len ehdr);
+	eint := readhead(es2c[0]);
+	t.assert(strstr(eint, "HTTP/1.1 100 Continue\r\n") == 0, "interim 100");
+	sys->write(ec2s[1], array of byte "hello", 5);
+	efin := readresp(es2c[0]);
+	t.assert(strstr(efin, "HTTP/1.1 200 OK\r\n") == 0, "expect final 200");
+	ec2s[1] = nil;
+	eerr := <-edone;
+	t.assert(eerr == nil, "expect end: " + eerr);
+
+	# An unsupported expectation is 417 without reading the body.
+	uc2s := array[2] of ref Sys->FD;
+	us2c := array[2] of ref Sys->FD;
+	t.assert(sys->pipe(uc2s) == 0 && sys->pipe(us2c) == 0, "417 pipes");
+	udone := chan of string;
+	spawn runserver(uc2s[0], us2c[1], udone);
+	uhdr := "PUT /u HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nExpect: 200-ok\r\n\r\n";
+	sys->write(uc2s[1], array of byte uhdr, len uhdr);
+	uresp := readresp(us2c[0]);
+	t.assert(strstr(uresp, "HTTP/1.1 417 Expectation Failed\r\n") == 0, "417 expectation");
+	uc2s[1] = nil;
+	uerr := <-udone;
+	t.assert(uerr != nil, "417 closed");
+
+	# Two pipelined requests in one write are answered in order.
+	pc2s := array[2] of ref Sys->FD;
+	ps2c := array[2] of ref Sys->FD;
+	t.assert(sys->pipe(pc2s) == 0 && sys->pipe(ps2c) == 0, "pipeline pipes");
+	pdone := chan of string;
+	spawn runserver(pc2s[0], ps2c[1], pdone);
+	pq := "GET /one HTTP/1.1\r\nHost: x\r\n\r\n" +
+		"GET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+	sys->write(pc2s[1], array of byte pq, len pq);
+	p1 := readresp(ps2c[0]);
+	p2 := readresp(ps2c[0]);
+	t.assert(strstr(p1, "HTTP/1.1 200 OK\r\n") == 0, "pipeline first");
+	t.assert(strstr(p2, "HTTP/1.1 200 OK\r\n") == 0, "pipeline second");
+	t.assert(strstr(p2, "Connection: close\r\n") > 0, "pipeline second close");
+	pc2s[1] = nil;
+	perr := <-pdone;
+	t.assert(perr == nil, "pipeline end: " + perr);
+
+	# Listener cap: a second connection over the total is refused 503.
+	(lok, lac) := sys->announce("tcp!127.0.0.1!0");
+	t.assert(lok >= 0, "cap announce");
+	if(lok >= 0){
+		clim := ref Limits(0, 0, 0, 0, 10, 5000, 1, 1);
+		t.assert(httpd->acceptplain(lac, serveok, clim) == nil,
+			"cap accept start");
+		laddr := netaddr(lac.dir);
+		(fok, fdc) := sys->dial("tcp!" + laddr, nil);
+		t.assert(fok >= 0, "cap first dial");
+		if(fok >= 0){
+			ffd := sys->open(fdc.dir + "/data", Sys->ORDWR);
+			q := "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+			sys->write(ffd, array of byte q, len q);
+			fr := readresp(ffd);
+			t.assert(strstr(fr, "HTTP/1.1 200 OK\r\n") == 0,
+				"cap first 200");
+			(sok, sdc) := sys->dial("tcp!" + laddr, nil);
+			t.assert(sok >= 0, "cap second dial");
+			if(sok >= 0){
+				sfd := sys->open(sdc.dir + "/data", Sys->ORDWR);
+				sr := readresp(sfd);
+				t.assert(strstr(sr,
+					"HTTP/1.1 503 Service Unavailable\r\n") == 0,
+					"cap second 503");
+				sfd = nil;
+			}
+			ffd = nil;
+			if(fdc.cfd != nil)
+				sys->fprint(fdc.cfd, "hangup");
+			sys->sleep(500);
+			(tok, tdc) := sys->dial("tcp!" + laddr, nil);
+			t.assert(tok >= 0, "cap third dial");
+			if(tok >= 0){
+				tfd := sys->open(tdc.dir + "/data", Sys->ORDWR);
+				sys->write(tfd, array of byte q, len q);
+				tr := readresp(tfd);
+				t.assert(strstr(tr, "HTTP/1.1 200 OK\r\n") == 0,
+					"cap release frees slot");
+				tfd = nil;
+			}
+		}
+		sys->fprint(lac.cfd, "hangup");
+	}
 
 	# ALPN and the pure TLS server configuration
 	al: list of string;
@@ -432,7 +552,7 @@ init(nil: ref Draw->Context, nil: list of string)
 	# Limits.idle: a keep-alive survives a short pause, then silence
 	# ends the connection
 	if(tc != nil){
-		lim := ref Limits(0, 0, 0, 0, 0, 1000);
+		lim := ref Limits(0, 0, 0, 0, 0, 1000, 0, 0);
 		(iok, iac) := sys->announce("tcp!127.0.0.1!0");
 		t.assert(iok >= 0, "idle announce");
 		if(iok >= 0){

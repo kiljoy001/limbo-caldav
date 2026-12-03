@@ -58,6 +58,88 @@ htrim(s: string): string
 	return s[i:j];
 }
 
+# Method and Content-Length from a complete header block, if present.
+headinfo(data: array of byte): (string, int, int)
+{
+	s := string data;
+	h := strstr(s, "\r\n\r\n");
+	if(h < 0)
+		return ("", -1, 0);
+	hdr := s[0:h];
+	sp := strstr(hdr, " ");
+	if(sp <= 0)
+		return ("", -1, 0);
+	method := hdr[0:sp];
+	cl := -1;
+	p := strstr(hdr, "\r\n");
+	if(p < 0)
+		return (method, cl, 1);
+	p += 2;
+	while(p <= len hdr){
+		e := strstr(hdr[p:], "\r\n");
+		line := hdr[p:];
+		if(e >= 0)
+			line = hdr[p:p+e];
+		c := strstr(line, ":");
+		if(c > 0 && lower(htrim(line[0:c])) == "content-length"){
+			v := htrim(line[c+1:]);
+			n := 0;
+			for(i := 0; i < len v; i++){
+				if(v[i] < '0' || v[i] > '9')
+					return (method, -1, 1);
+				n = n*10 + int (v[i] - '0');
+			}
+			cl = n;
+		}
+		if(e < 0)
+			break;
+		p += e + 2;
+	}
+	return (method, cl, 1);
+}
+
+# 0: no expectation, 1: 100-continue, 2: anything else.
+expecttype(data: array of byte): int
+{
+	s := string data;
+	h := strstr(s, "\r\n\r\n");
+	if(h < 0)
+		return 0;
+	hdr := s[0:h];
+	p := strstr(hdr, "\r\n");
+	if(p < 0)
+		return 0;
+	p += 2;
+	while(p <= len hdr){
+		e := strstr(hdr[p:], "\r\n");
+		line := hdr[p:];
+		if(e >= 0)
+			line = hdr[p:p+e];
+		c := strstr(line, ":");
+		if(c > 0 && lower(htrim(line[0:c])) == "expect"){
+			v := lower(htrim(line[c+1:]));
+			if(v == "100-continue")
+				return 1;
+			return 2;
+		}
+		if(e < 0)
+			break;
+		p += e + 2;
+	}
+	return 0;
+}
+
+# Per-method body cap from a complete header block; 0 or 413.
+prescan(data: array of byte): int
+{
+	(method, cl, ok) := headinfo(data);
+	if(!ok || cl < 0)
+		return 0;
+	if(cl > 16*1024*1024)
+		return 413;
+	return checklength(method, cl);
+}
+
 token(s: string): int
 {
 	if(len s == 0)
@@ -628,6 +710,12 @@ serveconn(rfd, wfd: ref Sys->FD,
 	return serveio(ref Io(rfd, wfd, nil, 0), serve, l);
 }
 
+sendstatus(io: ref Io, status: int, msg: string)
+{
+	r := ref Response(status, "", nil, array of byte msg);
+	writeall(io, renderat(r, 0, nowsec()));
+}
+
 serveio(io: ref Io,
 	serve: ref fn(r: ref Request): ref Response,
 	l: ref Limits): string
@@ -642,11 +730,27 @@ serveio(io: ref Io,
 		idle = l.idle;
 	buf: array of byte;
 	used := 0;
+	sent100 := 0;
 	sess := ref Session(nil);
 	for(;;){
+		if(sent100 == 0){
+			if(prescan(buf) == 413){
+				sendstatus(io, 413, "Payload Too Large\n");
+				return "request too large";
+			}
+			if(expecttype(buf) == 2){
+				sendstatus(io, 417, "Expectation Failed\n");
+				return "expectation failed";
+			}
+		}
 		(req, consumed, err) := parse(buf, l);
 		if(err != nil){
 			if(strstr(err, "incomplete") == 0){
+				if(sent100 == 0 && expecttype(buf) == 1){
+					writeall(io,
+						array of byte "HTTP/1.1 100 Continue\r\n\r\n");
+					sent100 = 1;
+				}
 				tmp := array[8192] of byte;
 				n := 0;
 				if(io.pid > 0 && idle > 0){
@@ -666,6 +770,10 @@ serveio(io: ref Io,
 				buf = appendbytes(buf, tmp[0:n]);
 				continue;
 			}
+			if(strstr(err, "too large") >= 0){
+				sendstatus(io, 413, "Payload Too Large\n");
+				return err;
+			}
 			r := ref Response(400, "", nil, array of byte "bad request\n");
 			writeall(io, renderat(r, 0, nowsec()));
 			return err;
@@ -678,6 +786,7 @@ serveio(io: ref Io,
 		if(writeall(io, renderat(resp, ka, nowsec())) < 0)
 			return sys->sprint("%r");
 		used++;
+		sent100 = 0;
 		if(consumed >= len buf)
 			buf = nil;
 		else
@@ -685,6 +794,85 @@ serveio(io: ref Io,
 		if(!ka)
 			return nil;
 	}
+}
+
+capnew(l: ref Limits): ref Conncap
+{
+	total := 64;
+	ps := 8;
+	if(l != nil){
+		if(l.total > 0)
+			total = l.total;
+		if(l.persource > 0)
+			ps = l.persource;
+	}
+	return ref Conncap(total, ps, 0, nil);
+}
+
+Conncap.allow(c: self ref Conncap, ip: string): int
+{
+	if(c.active >= c.total)
+		return 0;
+	n := 0;
+	for(l := c.srcs; l != nil; l = tl l)
+		if((hd l).t0 == ip)
+			n = (hd l).t1;
+	if(n >= c.persource)
+		return 0;
+	ns: list of (string, int);
+	for(l = c.srcs; l != nil; l = tl l)
+		if((hd l).t0 != ip)
+			ns = hd l :: ns;
+	c.srcs = (ip, n+1) :: ns;
+	c.active++;
+	return 1;
+}
+
+Conncap.release(c: self ref Conncap, ip: string)
+{
+	n := 0;
+	for(l := c.srcs; l != nil; l = tl l)
+		if((hd l).t0 == ip)
+			n = (hd l).t1;
+	if(n <= 0)
+		return;
+	c.active--;
+	if(c.active < 0)
+		c.active = 0;
+	ns: list of (string, int);
+	for(l = c.srcs; l != nil; l = tl l)
+		if((hd l).t0 != ip)
+			ns = hd l :: ns;
+	if(n > 1)
+		ns = (ip, n-1) :: ns;
+	c.srcs = ns;
+}
+
+# The peer address, without the port.
+remoteof(dir: string): string
+{
+	fd := sys->open(dir + "/remote", Sys->OREAD);
+	if(fd == nil)
+		return "unknown";
+	buf := array[128] of byte;
+	n := sys->read(fd, buf, len buf);
+	fd = nil;
+	if(n <= 0)
+		return "unknown";
+	s := string buf[0:n];
+	i := strstr(s, "!");
+	if(i >= 0)
+		s = s[0:i];
+	return s;
+}
+
+refuse(nc: Sys->Connection)
+{
+	fd := sys->open(nc.dir + "/data", Sys->ORDWR);
+	if(fd == nil)
+		return;
+	r := ref Response(503, "", nil, array of byte "Service Unavailable\n");
+	writeall(ref Io(fd, fd, nil, 0), renderat(r, 0, nowsec()));
 }
 
 serve(addr: string,
@@ -696,6 +884,13 @@ serve(addr: string,
 	(ok, ac) := sys->announce(addr);
 	if(ok < 0)
 		return sys->sprint("%r");
+	return acceptplain(ac, servefn, l);
+}
+
+acceptplain(ac: Sys->Connection,
+	    servefn: ref fn(r: ref Request): ref Response,
+	    l: ref Limits): string
+{
 	spawn acceptloop(ac, servefn, l);
 	return nil;
 }
@@ -704,21 +899,30 @@ acceptloop(ac: Sys->Connection,
 	   servefn: ref fn(r: ref Request): ref Response,
 	   l: ref Limits)
 {
+	cap := capnew(l);
 	for(;;){
 		(ok, nc) := sys->listen(ac);
 		if(ok < 0)
 			return;
+		ip := remoteof(nc.dir);
+		if(!cap.allow(ip)){
+			refuse(nc);
+			continue;
+		}
 		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
 		if(fd != nil)
-			spawn servewrap(fd, fd, servefn, l);
+			spawn servewrap(fd, fd, servefn, l, cap, ip);
+		else
+			cap.release(ip);
 	}
 }
 
 servewrap(rfd, wfd: ref Sys->FD,
 	  servefn: ref fn(r: ref Request): ref Response,
-	  l: ref Limits)
+	  l: ref Limits, cap: ref Conncap, ip: string)
 {
 	serveconn(rfd, wfd, servefn, l);
+	cap.release(ip);
 }
 
 #
@@ -782,20 +986,29 @@ tlsaccept(ac: Sys->Connection, c: ref Conf,
 	  servefn: ref fn(r: ref Request): ref Response,
 	  l: ref Limits)
 {
+	cap := capnew(l);
 	for(;;){
 		(ok, nc) := sys->listen(ac);
 		if(ok < 0)
 			return;
+		ip := remoteof(nc.dir);
+		if(!cap.allow(ip)){
+			fd := sys->open(nc.dir + "/data", Sys->ORDWR);
+			fd = nil;
+			continue;
+		}
 		fd := sys->open(nc.dir + "/data", Sys->ORDWR);
 		cf := c.conf;
 		if(fd != nil && cf != nil)
-			spawn tlshandle(fd, cf, servefn, l);
+			spawn tlshandle(fd, cf, servefn, l, cap, ip);
+		else
+			cap.release(ip);
 	}
 }
 
 tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 	  servefn: ref fn(r: ref Request): ref Response,
-	  l: ref Limits)
+	  l: ref Limits, cap: ref Conncap, ip: string)
 {
 	secs := conf.handshake;
 	if(secs <= 0)
@@ -808,6 +1021,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 		(conn, nil) := tlsmod->server(fd, sc);
 		if(conn != nil)
 			tlsserve(conn, 0, servefn, l);
+		cap.release(ip);
 		return;
 	}
 	res := chan[1] of (ref TLS->Conn, string);
@@ -823,6 +1037,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 	<-tm =>
 		killgrp(pid);
 	}
+	cap.release(ip);
 }
 
 tlshello(fd: ref Sys->FD, sc: ref ServerConfig,

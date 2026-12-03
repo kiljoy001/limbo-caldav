@@ -26,6 +26,15 @@ Httpd: module
 		body:	int;		# default 16 MiB
 		requests:	int;		# per connection, default 100
 		idle:	int;		# ms, default 30000
+		persource:	int;		# pre-auth connections per source, default 8
+		total:	int;		# pre-auth connections in total, default 64
+	};
+	Conncap: adt {
+		total, persource, active:	int;
+		srcs:	list of (string, int);
+
+		allow:	fn(c: self ref Conncap, ip: string): int;
+		release:	fn(c: self ref Conncap, ip: string);
 	};
 	Tlsconf: adt {
 		certfile, keyfile:	string;
@@ -52,8 +61,12 @@ Httpd: module
 	serveconn:	fn(rfd, wfd: ref Sys->FD,
 			   serve: ref fn(r: ref Request): ref Response,
 			   l: ref Limits): string;
+	capnew:	fn(l: ref Limits): ref Conncap;
 	serve:	fn(addr: string, serve: ref fn(r: ref Request): ref Response,
 		   l: ref Limits): string;
+	acceptplain:	fn(ac: Sys->Connection,
+			   serve: ref fn(r: ref Request): ref Response,
+			   l: ref Limits): string;
 	servetls: fn(addr: string, conf: ref Tlsconf,
 		     serve: ref fn(r: ref Request): ref Response,
 		     l: ref Limits): string;
