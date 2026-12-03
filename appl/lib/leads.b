@@ -11,9 +11,26 @@ include "caldev.m";
 	caldev: Caldev;
 	Store, Entry, Meta: import caldev;
 
-include "tz.m";
 	tz: Tz;
 	Zone: import tz;
+
+include "icalendar.m";
+	ical: Icalendar;
+	Cal, Comp, Prop: import ical;
+
+include "keyring.m";
+
+include "tls.m";
+
+include "mailconn.m";
+	mc: Mailconn;
+	Link: import mc;
+
+include "encoding.m";
+	base64: Encoding;
+
+include "smtp.m";
+	smtp: Smtp;
 
 include "leads.m";
 
@@ -25,7 +42,9 @@ ensure(): string
 		caldev = load Caldev Caldev->PATH;
 	if(tz == nil)
 		tz = load Tz Tz->PATH;
-	if(sys == nil || caldev == nil || tz == nil)
+	if(ical == nil)
+		ical = load Icalendar Icalendar->PATH;
+	if(sys == nil || caldev == nil || tz == nil || ical == nil)
 		return "leads: missing module";
 	return nil;
 }
@@ -375,10 +394,351 @@ create(st: ref Store, c: ref Config, name, email, message,
 	return (uid, nil);
 }
 
-# Filled in by the watcher slice.
+# ---- mail -----------------------------------------------------------
+
+passwd(c: ref Config): (string, string)
+{
+	if(c.passfile != nil && c.passfile != ""){
+		(s, e) := readwhole(c.passfile);
+		if(e != nil)
+			return ("", "password: " + e);
+		return (trim(s), nil);
+	}
+	(s, e) := readwhole("/env/LEADS_SMTP_PASS");
+	if(e != nil)
+		return ("", "no smtppassfile and no LEADS_SMTP_PASS");
+	return (trim(s), nil);
+}
+
+splitaddr(s: string): (string, string)
+{
+	i := strstr(s, "!");
+	if(i < 0)
+		return (s, nil);
+	return (s[0:i], s[i+1:]);
+}
+
+envaddr(s: string): string
+{
+	i := strstr(s, "<");
+	if(i < 0)
+		return trim(s);
+	j := strstr(s[i+1:], ">");
+	if(j < 0)
+		return trim(s[i+1:]);
+	return s[i+1:i+1+j];
+}
+
+revl(l: list of string): list of string
+{
+	r: list of string;
+	for(; l != nil; l = tl l)
+		r = hd l :: r;
+	return r;
+}
+
+headerline(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		case s[i] {
+		'\r' or '\n' => out += " ";
+		* => out += s[i:i+1];
+		}
+	}
+	return out;
+}
+
+smtpreply(l: ref Link): (int, string)
+{
+	(line, e) := l.getline(8192);
+	if(e != nil)
+		return (-1, e);
+	if(len line < 3)
+		return (-1, "short SMTP reply: " + line);
+	code := int line[0:3];
+	text := line;
+	while(len line > 3 && line[3] == '-'){
+		(line, e) = l.getline(8192);
+		if(e != nil)
+			return (-1, e);
+		text += "\n" + line;
+	}
+	return (code, text);
+}
+
+smtpcmd(l: ref Link, cmd: string): (int, string)
+{
+	e := l.write(array of byte (cmd + "\r\n"));
+	if(e != nil)
+		return (-1, e);
+	return smtpreply(l);
+}
+
+# Test/loopback SMTP: EHLO, optional AUTH PLAIN, MAIL/RCPT/DATA, QUIT.
+# Never used for a non-clear configured mode.
+sendclear(l: ref Link, c: ref Config, sender, rcpt, replyto, subject,
+	  body: string, user, pass: string): string
+{
+	(code, msg) := smtpreply(l);
+	if(code != 220)
+		return "greeting: " + msg;
+	(code, msg) = smtpcmd(l, "EHLO localhost");
+	if(code != 250)
+		return "EHLO: " + msg;
+	if(user != ""){
+		(code, msg) = smtpcmd(l, "AUTH PLAIN");
+		if(code == 334)
+			(code, msg) = smtpcmd(l,
+				base64->enc(array of byte (user + "\0" + user + "\0" + pass)));
+		if(code != 235)
+			return "AUTH: " + msg;
+	}
+	(code, msg) = smtpcmd(l, "MAIL FROM:<" + envaddr(sender) + ">");
+	if(code != 250)
+		return "MAIL: " + msg;
+	(code, msg) = smtpcmd(l, "RCPT TO:<" + envaddr(rcpt) + ">");
+	if(code != 250)
+		return "RCPT: " + msg;
+	(code, msg) = smtpcmd(l, "DATA");
+	if(code != 354)
+		return "DATA: " + msg;
+	msg = "From: " + headerline(sender) + "\r\n" +
+		"To: " + headerline(rcpt) + "\r\n" +
+		"Reply-To: " + headerline(replyto) + "\r\n" +
+		"Subject: " + headerline(subject) + "\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\n";
+	start := 0;
+	for(i := 0; i <= len body; i++){
+		if(i < len body && body[i] != '\n')
+			continue;
+		line := body[start:i];
+		if(len line > 0 && line[len line-1] == '\r')
+			line = line[0:len line-1];
+		if(len line > 0 && line[0] == '.')
+			line = "." + line;
+		msg += line + "\r\n";
+		start = i+1;
+	}
+	msg += ".\r\n";
+	e := l.write(array of byte msg);
+	if(e != nil)
+		return "DATA write: " + e;
+	(code, msg) = smtpreply(l);
+	if(code != 250)
+		return "message: " + msg;
+	smtpcmd(l, "QUIT");
+	return nil;
+}
+
+sendmail(c: ref Config, name, email, message: string): string
+{
+	if(ensure() != nil)
+		return "leads: missing module";
+	subject := "New resume lead: " + headerline(name);
+	body := "Name: " + name + "\nEmail: " + email +
+		"\n\n" + message + "\n";
+	if(c.smtpmode == "clear"){
+		if(base64 == nil)
+			base64 = load Encoding Encoding->BASE64PATH;
+		if(base64 == nil)
+			return "cannot load base64";
+		if(mc == nil){
+			mc = load Mailconn Mailconn->PATH;
+			if(mc == nil || mc->init() != nil)
+				return "cannot load mailconn";
+		}
+		(host, port) := splitaddr(c.smtp);
+		if(port == nil || port == "")
+			port = "25";
+		(l, e) := Link.dial("tcp!" + host + "!" + port, host,
+			Mailconn->CLEAR, "localhost", 30000);
+		if(l == nil)
+			return "dial: " + e;
+		pass := "";
+		if(c.smtpuser != ""){
+			(pass, e) = passwd(c);
+			if(e != nil){
+				l.close();
+				return e;
+			}
+		}
+		e = sendclear(l, c, c.from, c.recipient, email, subject,
+			body, c.smtpuser, pass);
+		l.close();
+		return e;
+	}
+	if(smtp == nil){
+		smtp = load Smtp Smtp->PATH;
+		if(smtp == nil)
+			return "cannot load smtp";
+	}
+	if(c.smtpuser == "" || c.recipient == "")
+		return "smtpuser and recipient are required";
+	(pass, e) := passwd(c);
+	if(e != nil)
+		return e;
+	mode := Smtp->STARTTLS;
+	if(c.smtpmode == "implicit")
+		mode = Smtp->IMPLICIT_TLS;
+	(ok, serr) := smtp->authopen(c.smtpuser, pass, c.smtp, mode);
+	if(ok < 0)
+		return "authopen: " + serr;
+	msgl: list of string;
+	msgl = "Message-ID: <" + string nowus() + "@limbo-caldav>\r\n" :: msgl;
+	msgl = "Subject: " + headerline(subject) + "\r\n" :: msgl;
+	msgl = "Reply-To: " + headerline(email) + "\r\n" :: msgl;
+	msgl = "To: " + headerline(c.recipient) + "\r\n" :: msgl;
+	msgl = "From: " + headerline(c.from) + "\r\n" :: msgl;
+	msgl = "\r\n" :: msgl;
+	for(l := revl(bodylines(body)); l != nil; l = tl l)
+		msgl = (hd l) :: msgl;
+	(ok, serr) = smtp->sendmail(envaddr(c.from),
+		c.recipient :: nil, nil, revl(msgl));
+	smtp->close();
+	if(ok < 0)
+		return "send: " + serr;
+	return nil;
+}
+
+bodylines(s: string): list of string
+{
+	out: list of string;
+	start := 0;
+	for(i := 0; i <= len s; i++){
+		if(i < len s && s[i] != '\n')
+			continue;
+		line := s[start:i];
+		if(len line > 0 && line[len line-1] == '\r')
+			line = line[0:len line-1];
+		out = (line + "\r\n") :: out;
+		start = i+1;
+	}
+	return out;
+}
+
+# Rewrite the whole VTODO with a new mail state.
+writelead(st: ref Store, c: ref Config, uid, stamp, name, email,
+	  message, status, state: string, attempts: int, next: big): string
+{
+	body := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+		"PRODID:-//limbo-caldav//leads//EN\r\nBEGIN:VTODO\r\n" +
+		"UID:" + uid + "\r\n" +
+		"DTSTAMP:" + stamp + "\r\n" +
+		"SUMMARY:" + esc(name) + "\r\n" +
+		"DESCRIPTION:Contact: " + esc(email) + "\\n\\n" +
+		esc(message) + "\r\n" +
+		"STATUS:" + status + "\r\n" +
+		"X-LIMBO-LEAD-EMAIL:" + esc(email) + "\r\n" +
+		"X-LIMBO-MAIL-STATE:" + state + "\r\n" +
+		"X-LIMBO-MAIL-ATTEMPTS:" + string attempts + "\r\n" +
+		"X-LIMBO-MAIL-NEXT:" + string next + "\r\n" +
+		"END:VTODO\r\nEND:VCALENDAR\r\n";
+	(e, err) := caldev->write(st, c.collection, uid, array of byte body);
+	if(e == nil)
+		return err;
+	return nil;
+}
+
+backoff(attempts: int): big
+{
+	d := 60;
+	for(i := 1; i < attempts && d < 3600; i++)
+		d *= 2;
+	if(d > 3600)
+		d = 3600;
+	return big d * big 1000;
+}
+
 runonce(st: ref Store, c: ref Config): (int, int, string)
 {
-	st = st;
-	c = c;
-	return (0, 0, nil);
+	if(ensure() != nil)
+		return (0, 0, "leads: missing module");
+	(dummy, ie) := caldev->initstore(c.root);
+	dummy = dummy;
+	if(ie != nil)
+		return (0, 0, ie);
+	if(caldev->reload(st) != nil)
+		return (0, 0, "reload failed");
+	(es, lerr) := caldev->ls(st, c.collection);
+	if(lerr != nil)
+		return (0, 0, lerr);
+	sent := 0;
+	failed := 0;
+	{
+		for(k := 0; k < len es; k++){
+			e := es[k];
+			(data, rerr) := caldev->read(st, c.collection, e.uid);
+			if(rerr != nil)
+				continue;
+			(cal, perr) := ical->parse(data);
+			if(perr != nil || cal == nil || cal.root == nil)
+				continue;
+			var: ref Comp;
+			for(l := cal.root.kids; l != nil; l = tl l)
+				if((hd l).name == "VTODO")
+					var = hd l;
+			if(var == nil)
+				continue;
+			statusp := var.get("STATUS");
+			status := "";
+			if(statusp != nil)
+				status = statusp.text();
+			statep := var.get("X-LIMBO-MAIL-STATE");
+			state := "";
+			if(statep != nil)
+				state = statep.text();
+			if(status == "COMPLETED" || state == "sent" ||
+			   state == "sending")
+				continue;
+			if(status != "NEEDS-ACTION" && status != "")
+				continue;
+			att := 0;
+			if((ap := var.get("X-LIMBO-MAIL-ATTEMPTS")) != nil)
+				att = atoi(ap.text());
+			next := big 0;
+			if((np := var.get("X-LIMBO-MAIL-NEXT")) != nil){
+				(v, ok) := parsebig(np.text());
+				if(ok)
+					next = v;
+			}
+			if(next > nowms())
+				continue;
+			name := "";
+			if((sp := var.get("SUMMARY")) != nil)
+				name = sp.text();
+			email := "";
+			if((ep := var.get("X-LIMBO-LEAD-EMAIL")) != nil)
+				email = ep.text();
+			msg := "";
+			if((dp := var.get("DESCRIPTION")) != nil){
+				msg = dp.text();
+				pre := "Contact: " + email + "\n\n";
+				if(strstr(msg, pre) == 0)
+					msg = msg[len pre:];
+			}
+			stamp := nowstamp();
+			if((tp := var.get("DTSTAMP")) != nil)
+				stamp = tp.text();
+			if(writelead(st, c, e.uid, stamp, name, email, msg,
+				"NEEDS-ACTION", "sending", att, big 0) != nil)
+				continue;
+			serr := sendmail(c, name, email, msg);
+			if(serr == nil){
+				if(writelead(st, c, e.uid, stamp, name, email,
+					msg, "COMPLETED", "sent", att+1, big 0) == nil)
+					sent++;
+				else
+					failed++;
+			}else{
+				att++;
+				nx := nowms() + backoff(att);
+				writelead(st, c, e.uid, stamp, name, email, msg,
+					"NEEDS-ACTION", "pending", att, nx);
+				failed++;
+			}
+		}
+	}
+	return (sent, failed, nil);
 }
