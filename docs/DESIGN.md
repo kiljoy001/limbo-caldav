@@ -1725,7 +1725,12 @@ Styxauth: module
 	# nil under auth=0.  It owns fd until it returns.
 	listen:	fn(addr: string,
 		   serve: ref fn(fd: ref Sys->FD, user: string): string): string;
+	listenaddr:	fn(addr: string,
+		   serve: ref fn(fd: ref Sys->FD, user: string): string):
+			(string, string);
 	init:	fn(keyfile: string, algs: list of string, auth: int): string;
+	settimeout:	fn(sec: int);
+	setlimits:	fn(fails, locksecs: int);
 }
 ```
 
@@ -1739,6 +1744,16 @@ single-user store has no per-user file authority to switch to; the
 per-user file ownership exists, `Auth->server` gets `setid=1` and the
 id from `/dev/user`.
 `auth=0` is the loopback `-A` test mode.
+
+The handshake is cut at 10 s by default (`settimeout`): a client that
+opens the connection and sends nothing is killed with its process
+group, so it cannot hold a handler.  Failed handshakes from one source
+are counted in a per-listener state process; after 10 (default,
+`setlimits`) that source is refused for 60 s, matching the authsrv/keyfs
+lockout.  The counters are not module globals because each connection
+handler is a separate process.  `listenaddr` returns the announced
+local address for tests, which use `tcp!127.0.0.1!0` rather than a fixed
+port.
 
 ### 8.11 `caldev9p.m`
 
@@ -2477,8 +2492,12 @@ listener-ready wait:
   B syncs again, the outbox replays first, and each uid gets exactly
   one put in A's log.  Both sides end with the same live UIDs, bodies
   and ETags.
-- **Still queued:** the pre-auth connection cap / auth timeout /
-  wrong-key rate limit.
+- **Auth timeout and rate limiting:** the 9P listener cuts a silent
+  handshake at 10 s and locks a source after 10 failed handshakes for
+  60 s; the HTTP listener's Basic failures go through authsrv's
+  ten-failure lock (both covered by `styxauth_test` and
+  `calsrvlisten_test`).  The pre-auth connection caps are in §5.3.
+  Nothing from the old §13.9 queued list remains.
 
 ---
 
