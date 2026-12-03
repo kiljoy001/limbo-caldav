@@ -202,7 +202,7 @@ init(nil: ref Draw->Context, nil: list of string)
 		long += "x";
 	r = post(f, form("Bob", "bob@example.com", long, "", fresh),
 		"application/x-www-form-urlencoded", "10.0.0.5");
-	t.asserteq(r.status, 400, "oversize message 400");
+	t.asserteq(r.status, 413, "oversize message 413");
 	caldev->reload(st);
 	(es, e) = caldev->ls(st, "leads");
 	t.asserteq(len es, 1, "invalid posts stored nothing");

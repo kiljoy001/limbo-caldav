@@ -2075,9 +2075,13 @@ leadspost(f: ref Front, r: ref Httpd->Request): ref Httpd->Response
 	verr := leadsmod->validate(f.leads, name, email, message, honey, ts);
 	if(verr == "honeypot")
 		return jsonresp(202, "{\"ok\":true}");
-	if(verr != nil)
+	if(verr != nil){
+		if(verr == "message is too long")
+			return jsonresp(413,
+				"{\"ok\":false,\"error\":\"" + xescp(verr) + "\"}");
 		return jsonresp(400,
 			"{\"ok\":false,\"error\":\"" + xescp(verr) + "\"}");
+	}
 	(uid, cerr) := leadsmod->create(f.srv.store, f.leads, name,
 		email, message, src);
 	if(cerr != nil)

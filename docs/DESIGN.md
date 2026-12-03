@@ -2678,7 +2678,9 @@ Status: `201` with `{"ok":true,"uid":"..."}` on creation; `202` when
 the honeypot is filled (nothing stored); `400` for a missing/invalid
 field or a timestamp younger than 2 s or older than 1 h; `413` over
 the message cap; `415` for another content type; `429` when the source
-is over its submission rate; `405` for another method.
+is over its submission rate; `405` for another method.  The exact form
+markup, `ts` script, honeypot placement and response handling are in
+`docs/SITE-FORM.md`; `ts` is the only field the page has to generate.
 
 Per-source submissions are counted in files under
 `<root>/leads/rate/<source>`, so the limit survives restarts and
@@ -2744,4 +2746,9 @@ one mail with the lead content and `Reply-To` -> `COMPLETED`; invalid,
 oversize, honeypot and over-rate submissions create no object and send
 no mail; a second watcher pass and a restarted store do not resend;
 an SMTP failure leaves `NEEDS-ACTION` with attempts/backoff and a later
-success completes it.
+success completes it.  The stub runs on a dynamic port in
+`smtpmode clear`, which is also the only mode that allows AUTH PLAIN
+without TLS; the production `starttls`/`implicit` transports are the
+tree's `smtp(2)` client and are not exercised by the stub (no trusted
+certificate for a dynamic loopback port).  The message builder and
+the one-mail state machine are shared by both paths.
