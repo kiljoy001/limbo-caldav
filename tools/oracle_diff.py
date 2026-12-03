@@ -143,6 +143,13 @@ def corpus(port, base):
         '<D:propfind xmlns:D="DAV:"><D:prop>'
         '<D:current-user-principal/><D:principal-URL/>'
         '</D:prop></D:propfind>'))
+    home = "/" if base == "/" else base.rsplit("/", 2)[0] + "/"
+    out["home"] = norm(req(port, "PROPFIND", home, {
+        "Depth": "1", "Content-Type": "application/xml"},
+        '<D:propfind xmlns:D="DAV:"><D:prop>'
+        '<D:resourcetype/><D:displayname/>'
+        '<D:getctag xmlns="http://calendarserver.org/ns/"/>'
+        '</D:prop></D:propfind>'))
     out["propfind0"] = norm(req(port, "PROPFIND", base, {
         "Depth": "0", "Content-Type": "application/xml"},
         '<D:propfind xmlns:D="DAV:"><D:prop>'

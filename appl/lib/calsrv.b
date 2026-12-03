@@ -504,7 +504,7 @@ propstat(ok, miss: array of string): string
 }
 
 collmultiresp(s: ref Server, coll: string, m: ref Meta, user: string,
-	      names: array of string, mode: int): string
+	      names: array of string, mode: int, href: string): string
 {
 	ok: array of string;
 	miss: array of string;
@@ -527,7 +527,7 @@ collmultiresp(s: ref Server, coll: string, m: ref Meta, user: string,
 				miss = addstr(miss, "<" + echoname(names[i]) + "/>");
 		}
 	}
-	return "<D:response><D:href>" + xescp(collhref(coll)) +
+	return "<D:response><D:href>" + xescp(href) +
 		"</D:href>" + propstat(ok, miss) + "</D:response>";
 }
 
@@ -950,6 +950,105 @@ Server.options(s: self ref Server, user: string): ref Response
 	return r;
 }
 
+homellnames(): array of string
+{
+	return array[] of {"resourcetype", "displayname",
+		"current-user-principal", "principal-URL"};
+}
+
+homeprop(user, name: string): (int, string)
+{
+	case name {
+	"resourcetype" =>
+		return (1, "<D:resourcetype><D:collection/></D:resourcetype>");
+	"displayname" =>
+		return (1, "<D:displayname>" + xescp(user) + "</D:displayname>");
+	"current-user-principal" =>
+		return (1, "<D:current-user-principal><D:href>/principals/" +
+			xescp(user) + "/</D:href></D:current-user-principal>");
+	"principal-URL" =>
+		return (1, "<D:principal-URL><D:href>/principals/" +
+			xescp(user) + "/</D:href></D:principal-URL>");
+	}
+	return (0, "");
+}
+
+homemultiresp(user: string, names: array of string, mode: int): string
+{
+	ok: array of string;
+	miss: array of string;
+	if(mode == 2){
+		for(i := 0; i < len names; i++)
+			ok = addstr(ok, "<" + canonname(names[i]) + "/>");
+	}else if(mode == 1){
+		all := homellnames();
+		for(i := 0; i < len all; i++){
+			(found, val) := homeprop(user, all[i]);
+			if(found)
+				ok = addstr(ok, val);
+		}
+	}else{
+		for(i := 0; i < len names; i++){
+			(found, val) := homeprop(user, localname(names[i]));
+			if(found)
+				ok = addstr(ok, val);
+			else
+				miss = addstr(miss, "<" + echoname(names[i]) + "/>");
+		}
+	}
+	return "<D:response><D:href>" + xescp("/calendars/" + user + "/") +
+		"</D:href>" + propstat(ok, miss) + "</D:response>";
+}
+
+# PROPFIND on /calendars/<user>/: the home set at Depth 0 and the
+# collections this user may read at Depth 1.
+Server.homepropfind(s: self ref Server, user: string, depth: int,
+		body: array of byte, acl: ref Acl): ref Response
+{
+	if(depth < 0)
+		return resp(403, nil, nil, nil);
+	req := "";
+	if(body != nil)
+		req = string body;
+	mode := 0;
+	names: array of string;
+	if(hastaglocal(req, "propname"))
+		mode = 2;
+	else if(hastaglocal(req, "allprop") || req == "")
+		mode = 1;
+	else
+		names = propnames(req);
+	out := xmlhead();
+	if(mode == 1)
+		out += homemultiresp(user, nil, 1);
+	else if(mode == 2)
+		out += homemultiresp(user, nil, 2);
+	else
+		out += homemultiresp(user, names, 0);
+	if(depth > 0){
+		cs := caldev->collections(s.store);
+		for(i := 0; i < len cs; i++){
+			coll := cs[i];
+			if(aclperm(acl, user, coll) == "")
+				continue;
+			m: ref Meta;
+			(m, nil) = caldev->meta(s.store, coll);
+			href := "/calendars/" + user + "/" + coll + "/";
+			if(mode == 1)
+				out += collmultiresp(s, coll, m, user,
+					collallnames(m), 1, href);
+			else if(mode == 2)
+				out += collmultiresp(s, coll, m, user,
+					collallnames(m), 2, href);
+			else
+				out += collmultiresp(s, coll, m, user, names, 0,
+					href);
+		}
+	}
+	out += "</D:multistatus>";
+	return xmlresp(207, out);
+}
+
 Server.propfind(s: self ref Server, user, path: string, depth: int,
 		body: array of byte): ref Response
 {
@@ -973,11 +1072,14 @@ Server.propfind(s: self ref Server, user, path: string, depth: int,
 	(m, nil) = caldev->meta(s.store, coll);
 	out := xmlhead();
 	if(mode == 1)
-		out += collmultiresp(s, coll, m, user, collallnames(m), 1);
+		out += collmultiresp(s, coll, m, user, collallnames(m), 1,
+			collhref(coll));
 	else if(mode == 2)
-		out += collmultiresp(s, coll, m, user, collallnames(m), 2);
+		out += collmultiresp(s, coll, m, user, collallnames(m), 2,
+			collhref(coll));
 	else
-		out += collmultiresp(s, coll, m, user, names, 0);
+		out += collmultiresp(s, coll, m, user, names, 0,
+			collhref(coll));
 	if(depth > 0){
 		(es, lerr) := caldev->ls(s.store, coll);
 		if(lerr != nil)
@@ -1907,6 +2009,28 @@ Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 		if(r.method != "PROPFIND")
 			return statusresp(405, "Method Not Allowed\n");
 		return xmlhttp(207, homexml(user));
+	}
+	# /calendars/<user>/ is the calendar home, not a collection path.
+	if(len r.target > len "/calendars/" &&
+	   r.target[0:len "/calendars/"] == "/calendars/"){
+		hrest := r.target[len "/calendars/":];
+		hslash := strstr(hrest, "/");
+		if(hslash < 0 || hslash == len hrest - 1){
+			hname := hrest;
+			if(hslash >= 0)
+				hname = hrest[0:hslash];
+			if(hname != user)
+				return statusresp(404, "Not Found\n");
+			if(r.method != "PROPFIND")
+				return statusresp(405, "Method Not Allowed\n");
+			hdepth := 0;
+			hdh := reqhdr(r, "Depth");
+			if(hdh != nil && hdh == "infinity")
+				hdepth = -1;
+			else if(hdh != nil)
+				hdepth = atoi(hdh);
+			return convert(f.srv.homepropfind(user, hdepth, r.body, f.acl));
+		}
 	}
 	b := bind(f.acl, user, r.target, r.method);
 	if(b != 200)

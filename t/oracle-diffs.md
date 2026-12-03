@@ -9,7 +9,7 @@ basenames because the URL spaces differ.
 
 ## Summary
 
-- cases: 15, matching: 3, deviations: 30
+- cases: 16, matching: 3, deviations: 33
 
 ## Deviations
 
@@ -21,6 +21,9 @@ basenames because the URL spaces differ.
 | principal | dav | (absent) | `1, 2, 3, calendar-access, addressbook, extended-mkcol` | intentional: principal/home discovery is calsrv-specific |
 | principal | hrefs | , ann, ann | , ann | intentional: principal/home discovery is calsrv-specific |
 | principal | statuses | HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found | intentional: principal/home discovery is calsrv-specific |
+| home | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
+| home | dav | (absent) | `1, 2, 3, calendar-access, addressbook, extended-mkcol` | intentional: calsrv advertises DAV 1, calendar-access only |
+| home | statuses | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found, HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found, HTTP/1.1 200 OK, HTTP/1.1 404 Not Found | observed difference |
 | propfind0 | ctype | `application/xml` | `text/xml` | minor: application/xml vs Radicale text/xml, or no body on a 204/404/412 |
 | propfind0 | dav | (absent) | `1, 2, 3, calendar-access, addressbook, extended-mkcol` | intentional: calsrv advertises DAV 1, calendar-access only |
 | propfind0 | statuses | HTTP/1.1 200 OK | HTTP/1.1 200 OK, HTTP/1.1 404 Not Found | Radicale difference: it emits a 404 propstat for an unrequested property |
@@ -62,6 +65,7 @@ basenames because the URL spaces differ.
 |---|---|---|
 | well-known | status=`302` responses=`0` hrefs=(none) etag=`none` token=`none` | status=`301` responses=`0` hrefs=(none) etag=`none` token=`none` |
 | principal | status=`207` responses=`1` hrefs=, ann, ann etag=`none` token=`none` | status=`207` responses=`1` hrefs=, ann etag=`none` token=`none` |
+| home | status=`207` responses=`2` hrefs=ann, cal etag=`none` token=`none` | status=`207` responses=`2` hrefs=ann, cal etag=`none` token=`none` |
 | propfind0 | status=`207` responses=`1` hrefs=cal etag=`none` token=`none` | status=`207` responses=`1` hrefs=cal etag=`none` token=`none` |
 | propfind1 | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`none` | status=`207` responses=`2` hrefs=cal, a.ics etag=`none` token=`none` |
 | query | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` | status=`207` responses=`1` hrefs=a.ics etag=`none` token=`none` |

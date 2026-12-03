@@ -14,7 +14,7 @@ include "testing.m";
 
 include "caldev.m";
 	caldev: Caldev;
-	Store, Entry: import caldev;
+	Store, Entry, Meta: import caldev;
 
 include "calsrv.m";
 	calsrv: Calsrv;
@@ -150,6 +150,15 @@ etagof(resp: string): string
 	return resp[i:j];
 }
 
+countsub(s, sub: string): int
+{
+	n := 0;
+	for(i := 0; i+len sub <= len s; i++)
+		if(s[i:i+len sub] == sub)
+			n++;
+	return n;
+}
+
 strstr(s, sub: string): int
 {
 	for(i := 0; i+len sub <= len s; i++)
@@ -180,9 +189,16 @@ init(nil: ref Draw->Context, nil: list of string)
 	(se, serr) = caldev->write(st, "cal", "a", event("a", "Seed"));
 	if(serr != nil)
 		raise "fail:seed:" + serr;
+	# Disjoint collections for the home-listing tests.
+	if(caldev->setmeta(st, "acal",
+		ref Meta("Ann only", "", "", "", "", nil)) != nil)
+		raise "fail:acal";
+	if(caldev->setmeta(st, "bcal",
+		ref Meta("Bob only", "", "", "", "", nil)) != nil)
+		raise "fail:bcal";
 	afd := sys->create(root + "/acl", Sys->OWRITE, 8r600);
 	if(afd != nil){
-		sys->fprint(afd, "ann cal rw\nbob cal r\n");
+		sys->fprint(afd, "ann cal rw\nann acal rw\nbob bcal rw\nbob cal r\n");
 		afd = nil;
 	}
 	a: ref Acl;
@@ -225,6 +241,45 @@ init(nil: ref Draw->Context, nil: list of string)
 
 	resp = roundtrip("PROPFIND / HTTP/1.1\r\nHost: x\r\nDepth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 	t.assert(strstr(resp, "HTTP/1.1 401 Unauthorized\r\n") == 0, "principal needs auth");
+
+	# Calendar home: Depth 0 is the home set; Depth 1 lists only the
+	# collections this user may read.
+	homeq := "<?xml version=\"1.0\"?><D:propfind xmlns:D=\"DAV:\" xmlns:CS=\"http://calendarserver.org/ns/\"><D:prop><D:resourcetype/><D:displayname/><CS:getctag/><D:bogus/></D:prop></D:propfind>";
+	resp = roundtrip("PROPFIND /calendars/ann/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 0\r\nContent-Type: application/xml\r\nContent-Length: " +
+		string len homeq + "\r\nConnection: close\r\n\r\n" + homeq);
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "home depth0 207");
+	t.assert(strstr(resp, "<D:href>/calendars/ann/</D:href>") > 0, "home depth0 href");
+	t.assert(strstr(resp, "Ann only") < 0, "home depth0 has no collections");
+	t.assert(countsub(resp, "<D:response>") == 1, "home depth0 one response");
+
+	resp = roundtrip("PROPFIND /calendars/ann/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 1\r\nContent-Type: application/xml\r\nContent-Length: " +
+		string len homeq + "\r\nConnection: close\r\n\r\n" + homeq);
+	t.assert(strstr(resp, "HTTP/1.1 207 Multi-Status\r\n") == 0, "home depth1 207");
+	t.assert(strstr(resp, "/calendars/ann/acal/") > 0, "ann sees acal");
+	t.assert(strstr(resp, "/calendars/ann/cal/") > 0, "ann sees shared cal");
+	t.assert(strstr(resp, "Ann only") > 0, "ann acal displayname");
+	t.assert(strstr(resp, "getctag") > 0, "home listing ctag");
+	t.assert(strstr(resp, "bcal") < 0, "ann does not see bcal");
+	t.assert(strstr(resp, "bogus") > 0, "home unknown prop echoed");
+	t.assert(strstr(resp, "404 Not Found") > 0, "home unknown prop 404");
+
+	resp = roundtrip("PROPFIND /calendars/bob/ HTTP/1.1\r\nHost: x\r\n" + bob +
+		"Depth: 1\r\nContent-Type: application/xml\r\nContent-Length: " +
+		string len homeq + "\r\nConnection: close\r\n\r\n" + homeq);
+	t.assert(strstr(resp, "/calendars/bob/bcal/") > 0, "bob sees bcal");
+	t.assert(strstr(resp, "/calendars/bob/cal/") > 0, "bob sees shared cal");
+	t.assert(strstr(resp, "Bob only") > 0, "bob bcal displayname");
+	t.assert(strstr(resp, "acal") < 0, "bob does not see acal");
+
+	resp = roundtrip("PROPFIND /calendars/bob/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 404 Not Found\r\n") == 0, "other home 404");
+
+	resp = roundtrip("PROPFIND /calendars/ann/ HTTP/1.1\r\nHost: x\r\n" + ann +
+		"Depth: infinity\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+	t.assert(strstr(resp, "HTTP/1.1 403 Forbidden\r\n") == 0, "home infinity 403");
 
 	body := string event("b", "Made");
 	put := "PUT /calendars/ann/cal/b.ics HTTP/1.1\r\nHost: x\r\n" + ann +

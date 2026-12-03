@@ -879,10 +879,15 @@ plain HTTP on the TLS port, the handshake watchdog and the reload.
 - `PROPFIND /principals/<user>/` returns `C:calendar-home-set`,
   `C:calendar-user-address-set` (`mailto:<user>@<host>`),
   `D:displayname`.
-- `PROPFIND Depth: 1` on the home lists collections with
-  `D:resourcetype` (`collection` + `C:calendar`), `D:displayname`,
-  `C:supported-calendar-component-set`, `CS:getctag`, `D:sync-token`,
-  `C:calendar-description`, `A:calendar-color`, `A:calendar-order`.
+- `PROPFIND` on `/calendars/<user>/` is the calendar home: Depth 0 is
+  the home set itself (`resourcetype`, `displayname`,
+  `current-user-principal`, `principal-URL`); Depth 1 adds the
+  collections the authenticated user may read through the store ACL,
+  with `D:resourcetype` (`collection` + `C:calendar`),
+  `D:displayname`, `C:supported-calendar-component-set`, `CS:getctag`,
+  `D:sync-token`, `C:calendar-description`, `A:calendar-color`,
+  `A:calendar-order`.  A home for another user is 404; Depth infinity
+  is 403.
 - `/.well-known/caldav` is unauthenticated and redirects to `/`; this
   is RFC 6764 discovery for DAVx5, Thunderbird and Apple.
 
