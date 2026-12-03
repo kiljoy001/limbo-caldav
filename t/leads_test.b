@@ -18,7 +18,7 @@ include "caldev.m";
 
 include "calsrv.m";
 	calsrv: Calsrv;
-	Server, Front, Acl: import calsrv;
+	Server, Front, Acl, Config: import calsrv;
 	leads: Leads;
 
 LeadsTest: module {
@@ -150,6 +150,20 @@ init(nil: ref Draw->Context, nil: list of string)
 	(lc, e) = leads->config(cfgpath);
 	if(lc == nil)
 		raise "fail:config:" + e;
+	ccpath := root + "/calsrv.config";
+	cctxt := "root " + root + "\nbase https://127.0.0.1\n" +
+		"listen tcp!127.0.0.1!0\nauthsrv /mnt/authsrv\n" +
+		"cert tls/cert.pem\nkey tls/key.pem\nalpn http/1.1\n" +
+		"leads " + cfgpath + "\n";
+	cfd := sys->create(ccpath, Sys->OWRITE, 8r600);
+	sys->write(cfd, array of byte cctxt, len cctxt);
+	cfd = nil;
+	cc: ref Config;
+	(cc, e) = calsrv->config(ccpath);
+	if(cc == nil)
+		raise "fail:calsrv config:" + e;
+	if(cc.leads != cfgpath)
+		raise "fail:calsrv leads path";
 
 	a: ref Acl;
 	(a, e) = calsrv->loadacl(root);
