@@ -1,4 +1,5 @@
 include "httpd.m";
+include "leads.m";
 
 Calsrv: module
 {
@@ -51,6 +52,7 @@ Calsrv: module
 		srv:	ref Server;
 		acl:	ref Acl;
 		verify:	ref fn(user, pass: string): int;
+		leads:	ref Leads->Config;
 
 		serve:	fn(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response;
 	};
@@ -58,6 +60,7 @@ Calsrv: module
 		   verify: ref fn(user, pass: string): int): ref Front;
 	frontauth:	fn(srv: ref Server, acl: ref Acl,
 			   authsrvaddr: string): ref Front;
+	setleads:	fn(f: ref Front, c: ref Leads->Config);
 
 	# Start a TLS listener: store, ACL, authsrv and PEM loading, then
 	# Httpd.servetls.  Returns the error and the announced address.
@@ -69,6 +72,7 @@ Calsrv: module
 		addr, root, base, authsrv:	string;
 		certfile, keyfile, alpn:	string;
 		handshake:	int;
+		leads:	string;	# path to leads.config, or empty
 	};
 	config:	fn(path: string): (ref Config, string);
 	servetlsconfig:	fn(c: ref Config): (string, string);

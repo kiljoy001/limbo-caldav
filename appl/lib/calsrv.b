@@ -20,6 +20,8 @@ Zone: import tz;
 
 include "calsrv.m";
 
+	leadsmod: Leads;
+
 	httpd: Httpd;
 
 include "authhttp.m";
@@ -833,8 +835,9 @@ open(root, base: string): (ref Server, string)
 	ical = load Icalendar Icalendar->PATH;
 	tz = load Tz Tz->PATH;
 	httpd = load Httpd Httpd->PATH;
+	leadsmod = load Leads Leads->PATH;
 	if(sys == nil || caldev == nil || ical == nil || tz == nil ||
-	   httpd == nil)
+	   httpd == nil || leadsmod == nil)
 		return (nil, "calsrv: missing module");
 	st: ref Store;
 	err: string;
@@ -1658,7 +1661,13 @@ bind(a: ref Acl, user, path, method: string): int
 front(srv: ref Server, acl: ref Acl,
       verify: ref fn(user, pass: string): int): ref Front
 {
-	return ref Front(srv, acl, verify);
+	return ref Front(srv, acl, verify, nil);
+}
+
+setleads(f: ref Front, c: ref Leads->Config)
+{
+	if(f != nil)
+		f.leads = c;
 }
 
 authcheck(user, pass: string): int
@@ -1674,8 +1683,8 @@ frontauth(srv: ref Server, acl: ref Acl,
 {
 	authhttp = load Authhttp Authhttp->PATH;
 	if(authhttp == nil || authhttp->init(authsrvaddr) != nil)
-		return ref Front(srv, acl, nil);
-	return ref Front(srv, acl, authcheck);
+		return ref Front(srv, acl, nil, nil);
+	return ref Front(srv, acl, authcheck, nil);
 }
 
 lfront: ref Front;
@@ -1777,7 +1786,8 @@ config(path: string): (ref Config, string)
 	if(e != nil)
 		return (nil, "config: " + path + ": " + e);
 	c := ref Config("tcp!*!5232", "/", "https://localhost:5232",
-		"/mnt/authsrv", "tls/cert.pem", "tls/key.pem", "http/1.1", 0);
+		"/mnt/authsrv", "tls/cert.pem", "tls/key.pem", "http/1.1", 0,
+		"");
 	(nl, lines) := sys->tokenize(string data, "\n");
 	line := 0;
 	for(; lines != nil; lines = tl lines){
@@ -1799,6 +1809,7 @@ config(path: string): (ref Config, string)
 		"key" => c.keyfile = val;
 		"alpn" => c.alpn = val;
 		"handshake" => c.handshake = atoi(val);
+		"leads" => c.leads = val;
 		* => return (nil, sys->sprint("config: line %d: unknown %s",
 			line, key));
 		}
@@ -1816,8 +1827,18 @@ servetlsconfig(c: ref Config): (string, string)
 {
 	if(c == nil)
 		return ("calsrv: no config", nil);
-	return servetls(c.addr, c.root, c.base, c.authsrv, c.certfile,
+	(e, a) := servetls(c.addr, c.root, c.base, c.authsrv, c.certfile,
 		c.keyfile, c.alpn, c.handshake);
+	if(e != nil || c.leads == "")
+		return (e, a);
+	lc: ref Leads->Config;
+	(lc, e) = leadsmod->config(c.leads);
+	if(e != nil){
+		stoptls();
+		return (e, nil);
+	}
+	lfront.leads = lc;
+	return (nil, a);
 }
 
 Reloadms: con 1000;
@@ -1962,8 +1983,113 @@ atoi(s: string): int
 	return v;
 }
 
+jsonresp(status: int, body: string): ref Httpd->Response
+{
+	h: list of ref Httpd->Header;
+	h = ref Httpd->Header("Content-Type", "application/json") :: nil;
+	return ref Httpd->Response(status, "", h, array of byte body);
+}
+
+hexval(c: int): int
+{
+	if(c >= '0' && c <= '9')
+		return c - '0';
+	if(c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if(c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+urldecode(s: string): string
+{
+	out := "";
+	for(i := 0; i < len s; i++){
+		if(s[i] == '+'){
+			out += " ";
+			continue;
+		}
+		if(s[i] == '%' && i+2 < len s){
+			h := hexval(s[i+1]);
+			l := hexval(s[i+2]);
+			if(h >= 0 && l >= 0){
+				b := array[1] of byte;
+				b[0] = byte (h*16+l);
+				out += string b;
+				i += 2;
+				continue;
+			}
+		}
+		out += s[i:i+1];
+	}
+	return out;
+}
+
+formval(body, key: string): string
+{
+	start := 0;
+	for(i := 0; i <= len body; i++){
+		if(i < len body && body[i] != '&')
+			continue;
+		seg := body[start:i];
+		eq := strstr(seg, "=");
+		if(eq >= 0 && seg[0:eq] == key)
+			return urldecode(seg[eq+1:]);
+		start = i+1;
+	}
+	return "";
+}
+
+leadspost(f: ref Front, r: ref Httpd->Request): ref Httpd->Response
+{
+	if(r.method != "POST"){
+		h: list of ref Httpd->Header;
+		h = ref Httpd->Header("Allow", "POST") :: nil;
+		return ref Httpd->Response(405, "", h,
+			array of byte "Method Not Allowed\n");
+	}
+	if(f.leads == nil)
+		return statusresp(404, "Not Found\n");
+	ct := reqhdr(r, "Content-Type");
+	if(ct == nil)
+		return statusresp(415, "Unsupported Media Type\n");
+	lc := lower(ct);
+	typ := "application/x-www-form-urlencoded";
+	if(len lc < len typ || lc[0:len typ] != typ)
+		return statusresp(415, "Unsupported Media Type\n");
+	body := "";
+	if(r.body != nil)
+		body = string r.body;
+	if(len body > 64*1024)
+		return statusresp(413, "Payload Too Large\n");
+	src := "local";
+	if(r.remote != nil && r.remote != "")
+		src = r.remote;
+	if(!leadsmod->ratecheck(f.leads, src))
+		return jsonresp(429, "{\"ok\":false,\"error\":\"rate limited\"}");
+	name := formval(body, "name");
+	email := formval(body, "email");
+	message := formval(body, "message");
+	honey := formval(body, "website");
+	ts := formval(body, "ts");
+	verr := leadsmod->validate(f.leads, name, email, message, honey, ts);
+	if(verr == "honeypot")
+		return jsonresp(202, "{\"ok\":true}");
+	if(verr != nil)
+		return jsonresp(400,
+			"{\"ok\":false,\"error\":\"" + xescp(verr) + "\"}");
+	(uid, cerr) := leadsmod->create(f.srv.store, f.leads, name,
+		email, message, src);
+	if(cerr != nil)
+		return jsonresp(500,
+			"{\"ok\":false,\"error\":\"store error\"}");
+	return jsonresp(201, "{\"ok\":true,\"uid\":\"" + xescp(uid) + "\"}");
+}
+
 Front.serve(f: self ref Front, r: ref Httpd->Request): ref Httpd->Response
 {
+	if(r.target == "/leads")
+		return leadspost(f, r);
 	if(r.target == "/.well-known/caldav"){
 		loch: list of ref Httpd->Header;
 		loch = ref Httpd->Header("Location", "/") :: nil;

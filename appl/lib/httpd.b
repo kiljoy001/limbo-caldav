@@ -473,6 +473,7 @@ bodycap(method: string): int
 {
 	case method {
 	"PUT" => return 10*1024*1024;
+	"POST" => return 64*1024;
 	"PROPFIND" or "PROPPATCH" or "REPORT" or "MKCALENDAR" =>
 		return 1024*1024;
 	}
@@ -666,6 +667,7 @@ Io: adt {
 	rfd, wfd:	ref Sys->FD;
 	conn:		ref TLS->Conn;	# nil: the fds above
 	pid:		int;		# process group to end on idle; 0: none
+	remote:	string;		# peer address for the front end
 };
 
 ioread(io: ref Io, buf: array of byte, n: int): int
@@ -707,7 +709,14 @@ serveconn(rfd, wfd: ref Sys->FD,
 	  serve: ref fn(r: ref Request): ref Response,
 	  l: ref Limits): string
 {
-	return serveio(ref Io(rfd, wfd, nil, 0), serve, l);
+	return serveconnremote(rfd, wfd, serve, l, "");
+}
+
+serveconnremote(rfd, wfd: ref Sys->FD,
+	  serve: ref fn(r: ref Request): ref Response,
+	  l: ref Limits, remote: string): string
+{
+	return serveio(ref Io(rfd, wfd, nil, 0, remote), serve, l);
 }
 
 sendstatus(io: ref Io, status: int, msg: string)
@@ -779,6 +788,7 @@ serveio(io: ref Io,
 			return err;
 		}
 		req.session = sess;
+		req.remote = io.remote;
 		resp := serve(req);
 		if(resp == nil)
 			resp = ref Response(500, "", nil, array of byte "server error\n");
@@ -872,7 +882,7 @@ refuse(nc: Sys->Connection)
 	if(fd == nil)
 		return;
 	r := ref Response(503, "", nil, array of byte "Service Unavailable\n");
-	writeall(ref Io(fd, fd, nil, 0), renderat(r, 0, nowsec()));
+	writeall(ref Io(fd, fd, nil, 0, ""), renderat(r, 0, nowsec()));
 }
 
 serve(addr: string,
@@ -921,7 +931,7 @@ servewrap(rfd, wfd: ref Sys->FD,
 	  servefn: ref fn(r: ref Request): ref Response,
 	  l: ref Limits, cap: ref Conncap, ip: string)
 {
-	serveconn(rfd, wfd, servefn, l);
+	serveconnremote(rfd, wfd, servefn, l, ip);
 	cap.release(ip);
 }
 
@@ -1020,7 +1030,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 		# no group to end: the handshake still has maxhello, not time
 		(conn, nil) := tlsmod->server(fd, sc);
 		if(conn != nil)
-			tlsserve(conn, 0, servefn, l);
+			tlsserve(conn, 0, servefn, l, ip);
 		cap.release(ip);
 		return;
 	}
@@ -1033,7 +1043,7 @@ tlshandle(fd: ref Sys->FD, conf: ref Tlsconf,
 	(conn, nil) := <-res =>
 		g.done = 1;
 		if(conn != nil)
-			tlsserve(conn, pid, servefn, l);
+			tlsserve(conn, pid, servefn, l, ip);
 	<-tm =>
 		killgrp(pid);
 	}
@@ -1072,13 +1082,13 @@ idletimer(pid, ms: int, g: ref Gate)
 
 tlsserve(conn: ref TLS->Conn, pid: int,
 	 servefn: ref fn(r: ref Request): ref Response,
-	 l: ref Limits)
+	 l: ref Limits, remote: string)
 {
 	if(conn.alpn != nil && conn.alpn != "http/1.1"){
 		conn.close();
 		return;
 	}
-	serveio(ref Io(nil, nil, conn, pid), servefn, l);
+	serveio(ref Io(nil, nil, conn, pid, remote), servefn, l);
 	conn.close();
 }
 
