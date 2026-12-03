@@ -2253,8 +2253,15 @@ preserves everything else; `DTSTART` forms keep their text.
   no calsrv users file, no per-user factotum keys.
 - Password change: the new Basic credential works; the cache is
   invalidated by authsrv's account version (no HA1 or Digest state).
-- Client quirks: representative DAVx5/Thunderbird/Apple request traces
-  from fixtures (recorded later) pass unchanged.
+- Client quirks: `t/clientquirk_test.b` models documented
+  DAVx5/Thunderbird/Apple request shapes.  These are not captured
+  traces: each fixture names the documented behaviour it models in the
+  test comment.  DAVx5: three-step discovery and `sync-collection`
+  with `sync-level: 1`; Thunderbird: named PROPFIND, `calendar-query`
+  with comp-filter/time-range and conditional PUT; Apple: MKCALENDAR
+  with a component set, PROPPATCH color/order, `C:expand`,
+  `calendar-multiget` with an absolute href.  All pass unchanged.
+  Real-client smoke remains an external check, not a fixture claim.
 
 ### 13.6 Radicale oracle diffs
 
