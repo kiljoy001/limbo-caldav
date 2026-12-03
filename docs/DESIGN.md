@@ -844,10 +844,17 @@ A relative cert or key is under `root`; unknown keys, a line without a
 value and an empty required value are errors.  `servetls` announces and
 returns the local address for tests; `stoptls` hangs up the listeners
 it started.  The existing method tests stay socket-free.
-`t/calsrvlisten_test.b` opens loopback only inside the test.  It starts
-a real `keyfs` (test master key, empty store), creates `ann` and `bob`
-through its tree as `createuser` does, and starts the `authsrv` service
-over `/mnt/keys`.  It writes a config file, starts through
+`t/calsrvlisten_test.b` opens loopback only inside the test.  Run it
+through `tools/calsrvlisten_test.sh`: that harness generates the
+fixtures with `tools/make_test_certs.sh`, copies `chain.pem`,
+`leaf-key.pem` and `limbo-test-ca.der` into the build root, rebuilds the
+modules the test loads and then runs `limbtest`.  The test reads those
+paths, so it must not depend on a CA left behind by another harness;
+`tools/caldav_test.sh` now saves and restores a pre-existing
+`limbo-test-ca.der` instead of deleting it.  It starts a real `keyfs`
+(test master key, empty store), creates `ann` and `bob` through its
+tree as `createuser` does, and starts the `authsrv` service over
+`/mnt/keys`.  It writes a config file, starts through
 `Calsrv.config`/`servetlsconfig`, and sends a full CalDAV sequence on
 one CA-verified TLS connection: PROPFIND Depth 0 and 1, REPORT
 calendar-query, PUT create with `If-None-Match: *`, PUT replace with

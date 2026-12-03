@@ -49,7 +49,11 @@ cleanup()
 	if [ -n "$clean" ]; then
 		rm -rf "$tmp"
 		rm -f "$root/tmp/opencode/caldav.conf" "$root/tmp/opencode/sync.links"
-		rm -f "$root/lib/certs/limbo-test-ca.der"
+		if [ -f "$tmp/ca.saved" ]; then
+			cp "$tmp/ca.saved" "$root/lib/certs/limbo-test-ca.der"
+		else
+			rm -f "$root/lib/certs/limbo-test-ca.der"
+		fi
 	fi
 }
 trap cleanup EXIT INT TERM
@@ -187,6 +191,10 @@ printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > "$tmp/tls/
 openssl x509 -req -in "$tmp/tls/srv.csr" -CA "$tmp/tls/ca.pem" \
 	-CAkey "$tmp/tls/ca.key" -CAcreateserial -out "$tmp/tls/srv.pem" \
 	-days 2 -extfile "$tmp/tls/ext.cnf" >/dev/null 2>&1
+# Do not clobber a CA installed by the listener test harness.
+if [ -f "$root/lib/certs/limbo-test-ca.der" ]; then
+	cp "$root/lib/certs/limbo-test-ca.der" "$tmp/ca.saved"
+fi
 openssl x509 -in "$tmp/tls/ca.pem" -outform DER \
 	-out "$root/lib/certs/limbo-test-ca.der"
 
