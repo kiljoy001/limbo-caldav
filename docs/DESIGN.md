@@ -2639,3 +2639,109 @@ the existing keyfs secret, and never returns it.  The 9P conditional
 write policy is also decided: plain 9P writes are last-writer-wins;
 `calsync` and conditional editors use `<uid>.lock` + `<uid>.etag`, and
 the store does not reject a plain write.
+
+---
+
+## 16. Resume-site contact leads
+
+The resume site posts contact messages to this stack; CalDAV remains
+the store of record and a local watcher submits them by SMTP.
+
+### 16.1 Shape and ownership
+
+- A dedicated collection (default `leads`) holds one `VTODO` per lead.
+  `SUMMARY` is the sender's name, `DESCRIPTION` is the message plus a
+  `Contact: <email>` line, `DTSTAMP` is the submission time, and
+  `STATUS` starts as `NEEDS-ACTION` and becomes `COMPLETED` once the
+  mail has been handed to the SMTP server.
+- The public writes only through `POST /leads` on the HTTP front.  The
+  collection is not granted to the anonymous or public DAV path: a
+  direct CalDAV `PUT` needs an ACL grant like any other collection.
+- The endpoint is unauthenticated by design (the resume page has no
+  account) and creates objects through `Caldev`, so the store lock,
+  validation and journal are the same as for DAV.
+
+### 16.2 Endpoint contract (what the resume form posts)
+
+`POST /leads` with
+`Content-Type: application/x-www-form-urlencoded`:
+
+| field | required | meaning |
+|---|---|---|
+| `name` | yes | sender name, at most 200 bytes |
+| `email` | yes | reply address, basic `local@domain` shape, at most 320 bytes |
+| `message` | yes | body, at most `maxbody` bytes (default 8192) |
+| `website` | no | honeypot: a real person leaves it empty |
+| `ts` | yes | form-render time in milliseconds since the epoch |
+
+Status: `201` with `{"ok":true,"uid":"..."}` on creation; `202` when
+the honeypot is filled (nothing stored); `400` for a missing/invalid
+field or a timestamp younger than 2 s or older than 1 h; `413` over
+the message cap; `415` for another content type; `429` when the source
+is over its submission rate; `405` for another method.
+
+Per-source submissions are counted in files under
+`<root>/leads/rate/<source>`, so the limit survives restarts and
+connection handlers; the default is 5 per 600 s.  Source is the HTTP
+peer address, or `local` for the in-process tests.  The rate limit is
+checked before validation and before any object is created.
+
+### 16.3 Mail watcher
+
+`leadsd -f <config> [-o]` scans the leads collection (Caldev `ls`; no
+calsync dependency), formats a plain-text message and submits it:
+
+- `From:` the configured site address; `To:` the one configured
+  recipient; `Reply-To:` the lead's email; subject
+  `New resume lead: <name>`; body = name, email and message.
+- SMTP goes out through the tree's `smtp(2)` client, which uses
+  `mailconn(2)` deadlines and TLS.  `smtpmode` is `starttls`
+  (submission port 587, `Smtp.authopen`), `implicit` (465) or `clear`
+  (loopback tests only).  A non-clear mode requires `smtpuser` and a
+  password from `smtppassfile` (0600) or `LEADS_SMTP_PASS`; neither is
+  ever in the repository.
+- Outbound only: the endpoint cannot set `To:` and the watcher has one
+  configured recipient, so there is no open relay.
+- At most once across restarts is enforced by the object:
+  `X-LIMBO-MAIL-STATE` is written as `sending` *before* the SMTP
+  transaction, then `sent` with `STATUS:COMPLETED` on success.  A
+  process that restarts with a `sending` object treats it as already
+  attempted and never resends it (the trade is at most once, not at
+  least once).  A failed submission returns the object to
+  `NEEDS-ACTION`/`pending`, increments `X-LIMBO-MAIL-ATTEMPTS` and sets
+  `X-LIMBO-MAIL-NEXT` to now plus a capped exponential backoff
+  (60 s, 120 s, … 3600 s).
+- The watcher can run under `localcron` with `-o` or as a loop with
+  `interval` seconds.  It keeps no cursor: every pass lists the
+  collection and skips `sent`/`sending`/`COMPLETED` objects, so a lost
+  state file cannot cause a resend.
+
+### 16.4 Configuration and tests
+
+`leads.config` follows the existing `calsrv.config` key/value style:
+
+```
+root /store
+collection leads
+recipient scott@rentonsoftworks.com
+from Resume Site <leads@rentonsoftworks.com>
+smtp smtp.example.com!587
+smtpuser leads@rentonsoftworks.com
+smtppassfile /run/leads/smtp.pass
+smtpmode starttls
+interval 30
+maxbody 8192
+ratewindow 600
+ratemax 5
+```
+
+`calsrv.config` gains `leads <path>` to load the same file for the
+front end; the endpoint is absent when no leads config is set.
+
+Tests are loopback only with a stub SMTP server on `127.0.0.1` that
+captures the message: submit -> one VTODO with the expected fields ->
+one mail with the lead content and `Reply-To` -> `COMPLETED`; invalid,
+oversize, honeypot and over-rate submissions create no object and send
+no mail; a second watcher pass and a restarted store do not resend;
+an SMTP failure leaves `NEEDS-ACTION` with attempts/backoff and a later
+success completes it.
